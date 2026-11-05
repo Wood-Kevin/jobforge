@@ -99,10 +99,15 @@ function ItemRow({ item, reload }: { item: Item; reload: () => void }) {
         <span className="statement">{item.statement}</span>
         {(item.start_date || item.end_date) && <span className="muted">{item.start_date ?? "?"} to {item.end_date ?? "present"}</span>}
         {item.years !== null && <span className="muted">{item.years} yrs</span>}
+        {!item.use_for_matching && <span className="muted">Not used for matching</span>}
         <span className="actions">
           {item.status === "verified"
             ? <button className="small" disabled={act.busy} onClick={() => act.run(async () => { await api.unverifyItem(item.id); reload(); })}>Undo confirm</button>
             : <button className="small primary" disabled={act.busy} onClick={() => act.run(async () => { await api.verifyItem(item.id, null); reload(); })} title="Confirm this is accurate">Confirm</button>}
+          <button className="small" disabled={act.busy}
+            title={item.use_for_matching ? "Keep this in your profile, but don't use it when judging jobs" : "Use this again when judging jobs"}
+            onClick={() => act.run(async () => { await api.updateItem(item.id, { use_for_matching: !item.use_for_matching }); reload(); })}>
+            {item.use_for_matching ? "Don't use for matching" : "Use for matching"}</button>
           <button className="small" onClick={() => setEditing(true)}>Edit</button>
           <ConfirmButton label="Delete" disabled={act.busy} onConfirm={() => act.run(async () => { await api.deleteItem(item.id); reload(); })} />
         </span>

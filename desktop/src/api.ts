@@ -67,7 +67,9 @@ export type GoldenReport = { labels: number; target: [number, number]; provision
   misread_requirements: number; versions: GoldenVersion[] };
 
 export type Item = { id: number; kind: string; statement: string; attributes: Record<string, unknown>; start_date: string | null;
-  end_date: string | null; years: number | null; status: "verified" | "self_reported"; source: string; verified_at_ms: number | null };
+  end_date: string | null; years: number | null; status: "verified" | "self_reported"; source: string; verified_at_ms: number | null;
+  // Off: kept in the profile, never used to match jobs (migration 0013; eligibility facts are always used).
+  use_for_matching: boolean };
 export type Completeness = { cert_list_complete: boolean; eligibility_facts_complete: boolean; lacking: string[]; updated_at_ms: number | null };
 export type Schema = { kinds: string[]; eligibility: Record<string, Record<string, { type: string; required: boolean }>>; multiple_allowed: string[]; application_statuses: string[] };
 export type Claim = { id: number; statement: string; kind: string; rationale: string | null; state: string; proposed_by_evaluation_id: number | null; created_at_ms: number;

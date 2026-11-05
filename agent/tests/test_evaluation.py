@@ -5,6 +5,7 @@ items are created through the profile code on the user-action connection, as the
 """
 import asyncio
 import json
+import sqlite3
 import time
 
 import httpx
@@ -698,3 +699,42 @@ def test_startup_queues_current_version_analyses_for_passing_jobs_only(env):
     disc.execute("COMMIT")
     disc.close()
 
+
+
+def test_an_item_switched_off_for_matching_is_never_sent_cited_or_counted(env):
+    """0013 (Kevin, 2026-11-05: an Army role from 2004-2012 "had really nothing to do with IT", kept for veteran
+    questions): an item with use_for_matching off stays in the profile but is not in the snapshot, so the model never
+    reads it, a citation of it is rejected and its dates never count toward years. Switching it is not an edit of
+    what the item says (the confirmation stays), and switching back returns the earlier snapshot."""
+    from jobforge_agent.evaluation import snapshot
+    role, skill, fact = profile_basic(env)
+    army = env.item(kind="role", statement="Fire Support Specialist, field artillery", start_date="2004-02", end_date="2012-02")
+    env.verify(army)
+    with_army = env.user_tx(lambda c: snapshot.ensure(c, NOW))[0]
+    assert env.user_tx(profile_items.update_item, army, {"use_for_matching": False}) == {"verification_cleared": False}
+    assert profile_items.get_item(env.user, army)["status"] == "verified"
+    answer = e3(("R1", "direct", [f"P{role}", f"P{army}"], None, None),  # 3+ years: 1 year shown without the Army years
+                ("R2", "direct", [f"P{skill}"], None, None))
+    server = FakeServer(("ok", E1), ("ok", answer))
+    _, e = env.analyze(server)
+    assert asyncio.run(e.run_once()) == "done"
+    (ev,) = evals(env.db)
+    prompt = json.loads(server.requests[-1].content)["messages"][1]["content"]
+    assert "Fire Support" not in prompt and f"P{army}" not in prompt and "NOC Tier I" in prompt
+    linux = matches(env.db, ev["id"])["3+ years of Linux administration experience"]
+    assert linux["citations"] == [role]
+    assert (linux["match_type"], linux["gap_materiality"]) == ("gap", "material")
+    assert json.loads(linux["gap_size"])["years_shown"] == 1.0
+    assert army in [i["id"] for i in profile_items.list_items(env.user)]  # still in the profile
+    env.user_tx(profile_items.update_item, army, {"use_for_matching": True})
+    assert env.user_tx(lambda c: snapshot.ensure(c, NOW)) == (with_army, False)
+
+
+def test_an_eligibility_fact_is_always_used_for_matching(env):
+    _, _, fact = profile_basic(env)
+    with pytest.raises(profile_items.ProfileInputError, match="always used"):
+        env.user_tx(profile_items.update_item, fact, {"use_for_matching": False})
+    with pytest.raises(sqlite3.IntegrityError):  # and the table refuses it whatever the code does (0013 CHECK)
+        env.user_tx(lambda c: c.execute("UPDATE experience_items SET use_for_matching = 0 WHERE id = ?", (fact,)))
+    with pytest.raises(profile_items.ProfileInputError, match="true or false"):
+        env.user_tx(profile_items.update_item, fact, {"use_for_matching": "no"})

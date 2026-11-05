@@ -19,7 +19,7 @@ import sqlite3
 from jobforge_agent.evaluation.snapshot import line_key
 
 KINDS =("role", "skill", "cert", "education", "achievement", "eligibility")
-ITEM_FIELDS = ("kind", "statement", "attributes", "start_date", "end_date", "years", "source")
+ITEM_FIELDS = ("kind", "statement", "attributes", "start_date", "end_date", "years", "source", "use_for_matching")
 CONTENT_FIELDS = ("kind", "statement", "attributes", "start_date", "end_date", "years")
 _DATE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$")
 
@@ -121,7 +121,15 @@ def validate(fields: dict, *, partial: bool = False) -> dict:
         raise ProfileInputError("years must be a number 0-60")
     if "source" in out and not (isinstance(out["source"], str) and 0 < len(out["source"]) <= 100):
         raise ProfileInputError("source must be 1-100 characters")
+    if "use_for_matching" in out and not isinstance(out["use_for_matching"], bool):
+        raise ProfileInputError("use_for_matching must be true or false")
     return out
+
+
+def _check_matching(kind: str, use_for_matching: bool) -> None:
+    # 0013: code checks eligibility facts, so one left out would turn its answers into questions.
+    if not use_for_matching and kind == "eligibility":
+        raise ProfileInputError("eligibility facts are always used for matching")
 
 
 def _check_eligibility(conn, kind: str, attrs: dict, item_id: int | None) -> None:
@@ -139,11 +147,12 @@ def _check_eligibility(conn, kind: str, attrs: dict, item_id: int | None) -> Non
 
 def _row(r) -> dict:
     return {"id": r[0], "kind": r[1], "statement": r[2], "attributes": json.loads(r[3]), "start_date": r[4],
-            "end_date": r[5], "years": r[6], "status": r[7], "source": r[8], "verified_at_ms": r[9]}
+            "end_date": r[5], "years": r[6], "status": r[7], "source": r[8], "verified_at_ms": r[9],
+            "use_for_matching": bool(r[10])}
 
 
-_SELECT = ("SELECT id, kind, statement, attributes, start_date, end_date, years, status, source, verified_at_ms "
-           "FROM experience_items")
+_SELECT = ("SELECT id, kind, statement, attributes, start_date, end_date, years, status, source, verified_at_ms, "
+           "use_for_matching FROM experience_items")
 
 
 def list_items(conn: sqlite3.Connection) -> list[dict]:
@@ -161,28 +170,31 @@ def create_item(conn: sqlite3.Connection, fields: dict) -> int:
     f = validate(fields)
     attrs = f.get("attributes") or {}
     _check_eligibility(conn, f["kind"], attrs, None)
+    _check_matching(f["kind"], f.get("use_for_matching", True))
     return conn.execute(
-        "INSERT INTO experience_items (kind, statement, attributes, start_date, end_date, years, status, source) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'self_reported', ?) RETURNING id",
+        "INSERT INTO experience_items (kind, statement, attributes, start_date, end_date, years, status, source, use_for_matching) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'self_reported', ?, ?) RETURNING id",
         (f["kind"], f["statement"], json.dumps(attrs), f.get("start_date"), f.get("end_date"), f.get("years"),
-         f.get("source") or "user")).fetchone()[0]
+         f.get("source") or "user", int(f.get("use_for_matching", True)))).fetchone()[0]
 
 
 def update_item(conn: sqlite3.Connection, item_id: int, fields: dict) -> dict:
-    """Edit; returns {"verification_cleared": bool}. Changing what a verified item says clears it."""
+    """Edit; returns {"verification_cleared": bool}. Changing what a verified item says clears it; switching
+    use_for_matching (0013) does not: it changes what matching uses, not what the item says."""
     current = get_item(conn, item_id)
     f = validate(fields, partial=True)
     merged = {**current, **f}
     if "attributes" in f and current["attributes"].get("verify_note") and "verify_note" not in f["attributes"]:
         merged["attributes"] = {**f["attributes"], "verify_note": current["attributes"]["verify_note"]}
     _check_eligibility(conn, merged["kind"], merged["attributes"], item_id)
+    _check_matching(merged["kind"], merged["use_for_matching"])
     changed = any(merged[k] != current[k] for k in CONTENT_FIELDS)
     clear = changed and current["status"] != "self_reported"
     conn.execute(
-        "UPDATE experience_items SET kind = ?, statement = ?, attributes = ?, start_date = ?, end_date = ?, years = ?, source = ? "
-        "WHERE id = ?",
+        "UPDATE experience_items SET kind = ?, statement = ?, attributes = ?, start_date = ?, end_date = ?, years = ?, source = ?, "
+        "use_for_matching = ? WHERE id = ?",
         (merged["kind"], merged["statement"], json.dumps(merged["attributes"]), merged["start_date"], merged["end_date"],
-         merged["years"], merged["source"], item_id))
+         merged["years"], merged["source"], int(merged["use_for_matching"]), item_id))
     if clear:
         unverify_item(conn, item_id)
     return {"verification_cleared": clear}

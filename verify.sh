@@ -372,6 +372,10 @@ if run profile; then
   section "PROFILE — verification times, resume round trip, no profile content in logs"
   probe "Verified items without a verification time (expect zero rows; CHECK constraint)" \
     sql "SELECT id FROM experience_items WHERE status='verified' AND verified_at_ms IS NULL"
+  probe "Items kept in the profile but not used for matching (0013; id, kind, dates only)" \
+    sql "SELECT id, kind, start_date, end_date FROM experience_items WHERE use_for_matching = 0 ORDER BY id"
+  probe "Those items in the latest profile snapshot (expect zero rows: never sent, cited or counted)" \
+    sql "SELECT si.item_id FROM profile_snapshot_items si JOIN experience_items i ON i.id = si.item_id WHERE i.use_for_matching = 0 AND si.snapshot_id = (SELECT max(id) FROM profile_snapshots)"
   if [[ -n "$PORT" ]]; then
     probe "Resume round trip: sha256 of the downloaded original vs the stored hash, per resume" \
       "$PY" -c 'import hashlib, json, sqlite3, sys, urllib.request

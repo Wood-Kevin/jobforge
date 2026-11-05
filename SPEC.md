@@ -170,7 +170,10 @@ accepted, not owned.
   them. `experience_items` is writable only by the user-action connection;
   discovery and evaluation connections get an authorizer that denies writes to
   it (and to applications, settings, completeness). Only the verify handler
-  sets `verified`.
+  sets `verified`. An experience item the person switches off for matching
+  (`use_for_matching`, migration 0013, 2026-11-05) is likewise left out of
+  snapshots, so the same FK rejects a citation of it; eligibility facts cannot
+  be switched off (CHECK).
 - **Why:** Replaces Postgres role grants with mechanisms that still fail
   loudly on a bug or on model output steering a code path.
 - **Rejected alternative and why:** Convention plus code review only. Cheaper,
@@ -635,6 +638,7 @@ PowerShell for process, registry and ACL probes.
 | Verified-experience protection | `uv run pytest tests/test_authorizer.py tests/test_profile.py -q` (from `agent/`) | Pass/fail counts (each forbidden write per component; the verify-only source scan) |
 | Resume round trip | Download `/v1/resumes/{id}/original`, sha256 vs the file on disk | Identical hashes per resume |
 | Verified items carry a time | SQL `experience_items` with status verified and `verified_at_ms` NULL | Zero rows (CHECK constraint) |
+| An item off for matching is never matched | `bash verify.sh profile` (items with `use_for_matching = 0`, and those in the latest snapshot); `uv run pytest tests/test_evaluation.py -k switched_off -q` | The items listed; zero rows in the snapshot; pass/fail |
 | No profile content in logs | Search `agent.jsonl` for substrings of resume text and item statements | Zero hits |
 | Nothing contacts an employer | `uv run pytest tests/test_views.py -k outbound -q` | Pass: HTTP clients only in `discovery/`, `inference/` and the loopback-only CLI (`main.py`); host requests only `127.0.0.1`; no fetch/XHR/WebSocket in `desktop/src` |
 | Recommendations carry versions and assessments | `python scripts/verify_evaluation.py <data dir>` "Last 5 recommendations" | eligibility, fit, opportunity, decisive_reasons, rule/prompt versions, model_id_reported, snapshot non-null |
@@ -695,6 +699,7 @@ Optional for this project (no lane, Kevin 2026-10-21); not a completion gate.
 | 2026-10-21 | DRAFT rev 2: four categories, three assessments, requirement classes, match types, E0-E6 with interpretation checks, SKIP-requires-evidence, all postings retained | Kevin: middle ground between conservative screening and optimistic matching |
 | 2026-10-21 | DRAFT rev 3: continuous incremental discovery, change detection, supersession, two workers, dashboard and live refresh | Kevin: near-real-time discovery within responsible limits |
 | 2026-10-21 | P1.0 spikes (a) and (c) run; (b) stopped by Kevin before the first model call. Results in ARCHITECTURE Appendix A | Kevin: test before anything else |
+| 2026-11-05 | Profile items: "Don't use for matching" (migration 0013, `experience_items.use_for_matching`, on by default). An item switched off stays in the profile and is left out of every profile snapshot: never sent to the model, never cited (FK), never counted toward years. Eligibility facts are always used (CHECK). Found on IT Service Desk Administrator, called APPLY because a 2004-2012 Army role was cited for "5 years ... technical support" (15 current jobs cited it for years, 117 matches in all). Upgrading changes nothing (same snapshot on a copy of the real data); matching changes when the person switches an item off. Version 0.3.25 | Kevin: "army had really nothing to do with IT and it was almost 20 years ago"; "Still need to keep it for veteran and such related questions"; "build it" |
 | 2026-11-05 | Agent stall fix: the worker loop hands the event loop back after each unit of work. Each "I don't have this" on Needs your input re-queues every assessed job (66), and re-judging one with a stored answer makes no model call, so nothing waited on I/O: the loop ran them back to back and the IPC server, which shares it, could not answer (host log: "agent alive but not answering"; the window: "The agent is not responding"). Measured on a copy of the real data: the longest stretch without answering went from 8.4 s to 0.5 s. Test `test_the_worker_loop_lets_requests_in_between_units_of_work`. Version 0.3.24 | Kevin: "keep hitting an agent not responding error when going through need your input" |
 | 2026-11-05 | Verdict rules v5: when more covered requirements rest on related experience (transferable) than match directly, the fit is a STRETCH marked `related` instead of COMPETITIVE, so not an APPLY; rule 5 never skips it (D7: related experience is not a gap). Recompute only, no model calls. Window: "Mostly related experience". Before/after on a copy of the real data in ARCHITECTURE 6.5 (APPLY 14 -> 11, nothing else moved). Version 0.3.23 | Kevin, on a bare-metal infrastructure posting called APPLY: "this has to be the biggest miss by far so far"; "build v5" |
 | 2026-11-05 | D19 tuning: a local model is a pair of configs; posting reading and resume suggestions use the reading one (`presence_penalty: 0`, sent only when a config sets it), the fallback the plain one; `/v1/chatgpt` reports `local` per step for the window's "Local model" choice. Measured on a copy: reading improved (232 lines vs 226, conflicts 24 vs 34); matching kept as is (penalty 0 and label-last schema both raised over-credits). Version 0.3.22 | Kevin: "lets see if we can tune qwen"; "also test the schema order change on matching"; "build it, resume suggestions with reading" |
