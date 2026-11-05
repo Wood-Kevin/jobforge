@@ -1,7 +1,8 @@
 """Profile snapshots (ARCHITECTURE 4.2): the exact profile an evaluation saw.
 
-A snapshot is content-addressed: the sha256 of every experience item (id, kind, statement,
-status, attributes, years, dates) plus the completeness flags and the lines the person said they
+A snapshot is content-addressed: the sha256 of every experience item used for matching (id, kind,
+statement, status, attributes, years, dates; an item switched off with use_for_matching, 0013, is
+not in the snapshot at all, so it is never sent, cited or counted) plus the completeness flags and the lines the person said they
 lack (0012, only when there are some). An unchanged profile maps to the
 same snapshot, so a no-op edit queues no model calls; any change, including a verify, is a new
 snapshot and new evaluations (D10). Snapshots and their items are insert-only (triggers), and
@@ -45,7 +46,7 @@ def _current(conn: sqlite3.Connection) -> tuple[list[dict], dict]:
     items = [{"id": r[0], "kind": r[1], "statement": r[2], "status": r[3], "attributes": json.loads(r[4]), "years": r[5],
               "start_date": r[6], "end_date": r[7]}
              for r in conn.execute("SELECT id, kind, statement, status, attributes, years, start_date, end_date "
-                                   "FROM experience_items ORDER BY id")]
+                                   "FROM experience_items WHERE use_for_matching = 1 ORDER BY id")]
     c = conn.execute("SELECT cert_list_complete, eligibility_facts_complete, lacking FROM profile_completeness WHERE id = 1").fetchone()
     completeness = {"cert_list_complete": bool(c[0]) if c else False, "eligibility_facts_complete": bool(c[1]) if c else False}
     # The lacking lines (0012) join the digest only when there are some, so a profile without any keeps its
