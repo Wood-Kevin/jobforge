@@ -179,6 +179,10 @@ class AnalysisWorker:
                 self.log.error("analysis_worker_error", error=f"{type(exc).__name__}: {exc}")
                 outcome = None
             if outcome is not None:
+                # The IPC server shares this event loop. Work that never waits on I/O (an evaluation reusing a stored
+                # answer) would otherwise run unit after unit without letting a request in: 66 back to back left the
+                # host's health check unanswered ("The agent is not responding", 2026-11-05).
+                await asyncio.sleep(0)
                 continue
             timeout = IDLE_POLL_S
             nxt = self.gate.next_check_ms()

@@ -496,3 +496,37 @@ def test_a_new_e1_prompt_version_does_not_reuse_the_old_answer(env):
         (ids["raw7"], ids["job7"], ids["model"], SEGMENTER_VERSION, INTERPRETER_VERSION, NOW))
     assert asyncio.run(make(server).run_once()) == "done"
     assert server.chat_calls == 2  # a different E1 prompt is a different question: asked again
+
+
+def test_the_worker_loop_lets_requests_in_between_units_of_work(env):
+    """The workers share the event loop with the IPC server (agent.py). A unit of work that never waits on I/O, such
+    as an evaluation reusing a stored answer, must still hand the loop back before the next one: 66 of them back to
+    back (each answer on "Needs your input" re-queues every job) kept the host's 3 s health check unanswered and
+    showed "The agent is not responding" (2026-11-05)."""
+    _, _, make = env
+    w = make(FakeServer())
+    order: list[str] = []
+    left = [5]
+
+    async def reused():  # code-only work: no await that suspends
+        if not left[0]:
+            return None
+        left[0] -= 1
+        order.append("work")
+        return "done"
+
+    w.steps_before.append(reused)
+
+    async def main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(w.run(stop))
+        while left[0]:  # stands in for a request the IPC server is waiting to answer
+            order.append("request")
+            await asyncio.sleep(0)
+        stop.set()
+        w.wake()
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(main())
+    first = order.index("work")
+    assert "request" in order[first:first + 2], order
