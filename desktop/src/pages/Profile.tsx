@@ -117,8 +117,15 @@ function ItemRow({ item, reload }: { item: Item; reload: () => void }) {
   );
 }
 
-// Also used on the job page to answer a question in place (Answer.tsx); `onSaved` gets the saved item's id.
-export function ItemForm({ kind, item, onSaved, onCancel, placeholder }: { kind: string; item?: Item; onSaved: (id: number) => void;
+/** Whether a saved item is still confirmed: it was, and the agent says the save did not clear it (only a change
+ * to what it says does). Taken from the save's answer, not the profile list, which refreshes a moment later. */
+export function stillConfirmed(before: Item, answer: { verification_cleared: boolean }): boolean {
+  return before.status === "verified" && !answer.verification_cleared;
+}
+
+// Also used on the job page to answer a question in place (Answer.tsx); `onSaved` gets the saved item's id and
+// whether it is still confirmed (stillConfirmed above).
+export function ItemForm({ kind, item, onSaved, onCancel, placeholder }: { kind: string; item?: Item; onSaved: (id: number, confirmed: boolean) => void;
   onCancel?: () => void; placeholder?: string }) {
   const act = useAction();
   const [statement, setStatement] = useState(item?.statement ?? "");
@@ -127,8 +134,8 @@ export function ItemForm({ kind, item, onSaved, onCancel, placeholder }: { kind:
   const dated = kind === "role" || kind === "achievement" || kind === "education";
   const save = () => act.run(async () => {
     const fields = { statement, ...(dated ? { start_date: start || null, end_date: end || null } : {}) };
-    if (item) { await api.updateItem(item.id, fields); onSaved(item.id); }
-    else onSaved((await api.createItem({ kind, source: "user", ...fields })).id);
+    if (item) onSaved(item.id, stillConfirmed(item, await api.updateItem(item.id, fields)));
+    else onSaved((await api.createItem({ kind, source: "user", ...fields })).id, false);
   });
   return (
     <div className="form">
@@ -191,9 +198,10 @@ function FactText({ type, item }: { type: string; item: Item }) {
   return <><Badge value={item.status} /> {factSummary(type, item.attributes)}{own && <div className="muted">In your words: {own}</div>}</>;
 }
 
-// One eligibility fact's typed form; also used on the job page (Answer.tsx). `onSaved` gets the item id.
+// One eligibility fact's typed form; also used on the job page (Answer.tsx). `onSaved` gets the item id and
+// whether it is still confirmed.
 export function FactForm({ type, fields, item, onSaved, onCancel }: { type: string; fields: Schema["eligibility"][string]; item?: Item;
-  onSaved: (id: number) => void; onCancel: () => void }) {
+  onSaved: (id: number, confirmed: boolean) => void; onCancel: () => void }) {
   const act = useAction();
   const [vals, setVals] = useState<Record<string, unknown>>(() => ({ ...(item?.attributes ?? {}) }));
   const [statement, setStatement] = useState(item?.statement ?? "");
@@ -201,8 +209,8 @@ export function FactForm({ type, fields, item, onSaved, onCancel }: { type: stri
     const attributes: Record<string, unknown> = { type };
     for (const f of Object.keys(fields)) if (vals[f] !== undefined && vals[f] !== "") attributes[f] = vals[f];
     const st = statement.trim() || generatedStatement(type, attributes);
-    if (item) { await api.updateItem(item.id, { statement: st, attributes }); onSaved(item.id); }
-    else onSaved((await api.createItem({ kind: "eligibility", statement: st, attributes, source: "user" })).id);
+    if (item) onSaved(item.id, stillConfirmed(item, await api.updateItem(item.id, { statement: st, attributes })));
+    else onSaved((await api.createItem({ kind: "eligibility", statement: st, attributes, source: "user" })).id, false);
   });
   return (
     <>

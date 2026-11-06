@@ -6,7 +6,7 @@ import { agentCall, agentUpload } from "./agent";
 
 export type Health = {
   version: string; protocol_version: number; pid: number; run_id: number; schema: number; elevated: boolean;
-  discovery_paused: boolean; uptime_s: number; last_maintenance_error: string | null; directory_error: string | null; data_dir: string;
+  discovery_paused: boolean; uptime_s: number; last_maintenance_error: string | null; directory_error: string | null; loop_blocked_max_s: number | null; data_dir: string;
 };
 export type Gate = Record<string, { up: boolean | null; reason: string | null; next_check_ms: number }>;
 export type QueueStatus = { counts: Record<string, number>; pending_waiting_for_disabled_config: number; configs_with_work: number[]; inference: Gate };
