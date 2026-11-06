@@ -11,6 +11,9 @@
 // experience question (Company N, 2026-10-24): it offers the fact form instead (residency, hours and
 // availability, travel...; guessed from the wording, changeable) and says the job updates only once the
 // reading fix (cases E1-E2) is approved.
+// Confirm it says so when it worked, and a saved item that is already confirmed (saving a fact again
+// without changing it keeps its confirmation) never shows "not confirmed" (Kevin, 2026-11-05: "confirm it
+// button not working"; it was working, the box just never said so).
 import { useState } from "react";
 import { api, type Item, type Schema } from "../api";
 import { factSummary } from "../facts";
@@ -45,12 +48,16 @@ export function Answer({ q, schema, items }: { q: Question; schema: Schema | nul
   const [kind, setKind] = useState("skill");
   const [saved, setSaved] = useState<number | null>(null);
   const [lacked, setLacked] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const onSaved = (id: number, stillOk: boolean) => { setOpen(false); if (stillOk) setConfirmed(true); else setSaved(id); };
   const fact = q.kind === "eligibility" && q.type ? items.find((i) => i.kind === "eligibility" && i.attributes.type === q.type) : undefined;
   const fields = q.kind === "eligibility" && q.type ? schema?.eligibility[q.type] : undefined;
-  const confirm = (id: number) => act.run(async () => { await api.verifyItem(id, null); setSaved(null); setOpen(false); });
+  const confirm = (id: number) => act.run(async () => { await api.verifyItem(id, null); setSaved(null); setOpen(false); setConfirmed(true); });
 
   if (q.kind !== "experience" && q.kind !== "eligibility") return null; // a reading conflict has nothing to answer
   if (q.kind === "experience" && q.unrecognized) return <Misread q={q} schema={schema} items={items} />;
+  if (confirmed) return <div className="answer"><span>Confirmed. JobForge re-checks your jobs with it; this page updates
+    when that's done.</span></div>;
   if (saved !== null) return (
     <div className="answer"><span>Added to your profile (not confirmed). JobForge re-checks your jobs with it; this page
       updates when that's done.</span> <button className="small primary" disabled={act.busy} onClick={() => confirm(saved)}>Confirm it</button>
@@ -72,10 +79,10 @@ export function Answer({ q, schema, items }: { q: Question; schema: Schema | nul
     <div className="answer form">
       {q.kind === "experience" ? (<>
         <label>Add as{" "}<select value={kind} onChange={(e) => setKind(e.target.value)}>{KINDS.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></label>
-        <ItemForm key={kind} kind={kind} onSaved={setSaved} onCancel={() => setOpen(false)}
+        <ItemForm key={kind} kind={kind} onSaved={onSaved} onCancel={() => setOpen(false)}
           placeholder="What you actually did that covers this, in your own words (not the posting's)" />
       </>) : fields ? (
-        <FactForm type={q.type!} fields={fields} item={fact} onSaved={setSaved} onCancel={() => setOpen(false)} />
+        <FactForm type={q.type!} fields={fields} item={fact} onSaved={onSaved} onCancel={() => setOpen(false)} />
       ) : <p className="muted">Loading the form...</p>}
     </div>);
 }
@@ -88,22 +95,26 @@ function Misread({ q, schema, items }: { q: Question; schema: Schema | null; ite
   const [type, setType] = useState(() => guessFactType(q.question, q.unrecognized!));
   const [open, setOpen] = useState(false);
   const [saved, setSaved] = useState<number | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
   const fact = items.find((i) => i.kind === "eligibility" && i.attributes.type === type);
   const fields = schema?.eligibility[type];
   const later = "This job won't change until JobForge reads lines like this one as facts (a fix waiting for your approval).";
   if (saved !== null) return (
     <div className="answer"><span className="muted">Saved to your facts (not confirmed). {later}</span>{" "}
-      <button className="small primary" disabled={act.busy} onClick={() => act.run(async () => { await api.verifyItem(saved, null); setSaved(null); })}>
+      <button className="small primary" disabled={act.busy}
+        onClick={() => act.run(async () => { await api.verifyItem(saved, null); setSaved(null); setConfirmed(true); })}>
         Confirm it</button><ErrorBox error={act.error} /></div>);
   return (
     <div className="answer">
       <span className="muted">This is about {CONDITION[type] ?? "eligibility"}, not experience. Answer it as a fact: </span>
       <select value={type} onChange={(e) => { setType(e.target.value); setOpen(false); }}>
         {Object.keys(schema?.eligibility ?? { [type]: {} }).map((t) => <option key={t} value={t}>{plain(t)}</option>)}</select>{" "}
-      {!open && <button className="small" onClick={() => setOpen(true)}>{fact ? "Update it" : "Add it"}</button>}
-      {fact && !open && <span className="muted"> You said: {factSummary(type, fact.attributes)}{fact.status !== "verified" && " (not confirmed)"}</span>}
+      {!open && <button className="small" onClick={() => { setOpen(true); setSaved(null); setConfirmed(false); }}>{fact ? "Update it" : "Add it"}</button>}
+      {fact && !open && <span className="muted"> You said: {factSummary(type, fact.attributes)}{fact.status === "verified" ? " (confirmed)" : " (not confirmed)"}</span>}
+      {confirmed && !open && <span> Confirmed.</span>}
       {open && fields && <div className="form"><FactForm key={type} type={type} fields={fields} item={fact}
-        onSaved={setSaved} onCancel={() => setOpen(false)} /></div>}
+        onSaved={(id, stillOk) => { setOpen(false); if (stillOk) setConfirmed(true); else setSaved(id); }}
+        onCancel={() => setOpen(false)} /></div>}
       <div className="muted">{later}</div>
     </div>);
 }

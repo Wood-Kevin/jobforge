@@ -450,6 +450,8 @@ if run logs; then
   section "LOGS — last 50 lines of the agent and host logs"
   probe "Errors the 2026-10-24 audit made visible (background_task_died, ipc_unhandled_error, poll_internal_error, stored_answer_unreadable)" \
     bash -c "grep -hE 'background_task_died|ipc_unhandled_error|poll_internal_error|stored_answer_unreadable' '$DATA/logs/agent.jsonl' 2>/dev/null | tail -20"
+  probe "Event loop held over 1.5 s (event_loop_blocked, event_loop_still_blocked; 0.3.26) and the host's not-answering lines" \
+    bash -c "grep -hE 'event_loop_(still_)?blocked' '$DATA/logs/agent.jsonl' 2>/dev/null | tail -10; grep -h 'NotResponding' '$DATA/logs/host.log' 2>/dev/null | tail -5"
   probe "agent.jsonl" tail -50 "$DATA/logs/agent.jsonl"
   probe "host.log" tail -50 "$DATA/logs/host.log"
 fi

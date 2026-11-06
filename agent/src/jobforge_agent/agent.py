@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 import uvicorn
 
-from jobforge_agent import PROTOCOL_VERSION, __version__, applications, ipc, logs, setup, views, winutil
+from jobforge_agent import PROTOCOL_VERSION, __version__, applications, ipc, logs, loopwatch, setup, views, winutil
 from jobforge_agent.analysis import store as analysis_store
 from jobforge_agent.analysis.versions import EXTRACTION_PROMPT_VERSION, INTERPRETER_VERSION
 from jobforge_agent.analysis.worker import AnalysisWorker
@@ -85,6 +85,7 @@ class AgentRuntime:
         self.user: AgentConnection | None = None
         self.discovery_conn: AgentConnection | None = None
         self.discovery: DiscoveryService | None = None
+        self.loopwatch: loopwatch.LoopWatch | None = None
         self.reader: AgentConnection | None = None
         self.evaluation_conn: AgentConnection | None = None
         self.inference: InferenceClient | None = None
@@ -179,6 +180,7 @@ class AgentRuntime:
             "last_maintenance_error": self.last_maintenance_error,
             "task_errors": dict(self.task_errors),
             "directory_error": self.directory_error,
+            "loop_blocked_max_s": self.loopwatch.blocked_max_s if self.loopwatch is not None else None,
             "data_dir": str(self.paths.root),
         }
 
@@ -932,7 +934,9 @@ class AgentRuntime:
         ipc.write_ipc_file(self.paths.ipc, endpoint, os.getpid())
         self.log.info("ipc_ready", port=endpoint.port)
 
-        tasks = [asyncio.create_task(self.heartbeat(), name="heartbeat"), asyncio.create_task(self.maintenance(), name="maintenance"),
+        self.loopwatch = loopwatch.LoopWatch()
+        tasks = [asyncio.create_task(self.loopwatch.beat(self.stop_event), name="loopwatch"),
+                 asyncio.create_task(self.heartbeat(), name="heartbeat"), asyncio.create_task(self.maintenance(), name="maintenance"),
                  asyncio.create_task(self.discovery.run(self.stop_event), name="discovery"),
                  asyncio.create_task(self.analysis.run(self.stop_event), name="analysis")]
         for t in tasks:

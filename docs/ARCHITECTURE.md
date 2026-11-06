@@ -448,6 +448,15 @@ One process, one asyncio event loop, these tasks:
 | IPC server | serve the UI | write outside the user-action connection's allow-list |
 | event broadcaster | after each commit, read new `change_events` rows and push them to subscribers | send uncommitted data |
 | backup | daily online backup + pre-migration backup | — |
+| loop watchdog (`loopwatch.py`) | a beat on the loop every 0.25 s; a thread off the loop samples the loop thread's stack while the beat is more than 1.5 s old and logs `event_loop_blocked` (seconds, first and last stack: file, line, function only) when it returns, `event_loop_still_blocked` once past 10 s; `/v1/health` reports `loop_blocked_max_s` | touch the database; log values |
+
+**Everything shares the loop, so synchronous work blocks the host's health check** (3 s, two
+misses show "The agent is not responding"). 0.3.24 made the worker hand the loop back after every
+unit of work; 0.3.25 still showed two stalls on 2026-11-05, one during about 200 re-checks from
+three "I don't have this" clicks in 17 s (each finished re-check also makes the window reload its
+job list and questions, ~0.2 s each of synchronous queries on the loop, measured on a copy) and
+one with no re-check running. The watchdog (0.3.26) was added to name the code instead of guessing;
+the fix waits for its log lines.
 
 **Evaluation resumes by itself.** When the health probe flips back to up, it
 wakes the worker, which drains `pending` items oldest first. Nothing needs a

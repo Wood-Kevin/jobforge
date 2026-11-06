@@ -8,13 +8,14 @@ import asyncio
 import json
 import logging
 import re
+import time
 from pathlib import Path
 
 import httpx
 import pytest
 
 from conftest import NOW, seed_basics
-from jobforge_agent import ipc
+from jobforge_agent import ipc, loopwatch
 from jobforge_agent.agent import AgentRuntime
 from jobforge_agent.analysis import extract, store
 from jobforge_agent.analysis.versions import EXTRACTION_PROMPT_VERSION, INTERPRETER_VERSION, SEGMENTER_VERSION
@@ -530,3 +531,29 @@ def test_the_worker_loop_lets_requests_in_between_units_of_work(env):
     asyncio.run(main())
     first = order.index("work")
     assert "request" in order[first:first + 2], order
+
+
+def test_a_blocked_event_loop_is_logged_with_the_code_that_blocked_it(caplog, capsys):
+    """The host's health check fails whenever the shared loop is held, and a stall with no evaluation running
+    could not be explained from the logs (2026-11-05). The watchdog names the function that held the loop,
+    and logs code locations only."""
+    watch = loopwatch.LoopWatch(threshold_s=0.2, beat_s=0.05)
+
+    def hold_the_loop_with_a_slow_query():  # stands in for synchronous work on the loop
+        time.sleep(0.8)
+
+    async def main():
+        stop = asyncio.Event()
+        task = asyncio.create_task(watch.beat(stop))
+        await asyncio.sleep(0.2)
+        hold_the_loop_with_a_slow_query()
+        await asyncio.sleep(0.3)  # the loop is back: the watchdog logs the block
+        stop.set()
+        await task
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(main())
+    text = logged(caplog, capsys)
+    assert "event_loop_blocked" in text, text
+    assert "hold_the_loop_with_a_slow_query" in text
+    assert 0.5 <= watch.blocked_max_s < 2, watch.blocked_max_s
