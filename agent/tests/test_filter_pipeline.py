@@ -5,6 +5,7 @@ profile is test_filter_rules.py.
 """
 import asyncio
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -323,3 +324,38 @@ def test_evaluate_anyway_queues_a_rejected_job(paths):
         assert again.json()["queued"] is False  # same posting version already queued
         assert (await client.post("/v1/jobs/999999/evaluate-anyway", headers=AUTH)).status_code == 404
     _run(paths, check)
+
+
+def test_age_is_judged_on_the_day_the_job_was_first_seen_so_a_profile_save_keeps_it(ctx):
+    """rules-2 (2026-11-05): saving the search profile re-filtered every job and judged posting age as of that
+    day, so 29 of 92 jobs that passed when found vanished at once ("jobs dropped almost in half"). A job that was
+    fresh when JobForge first saw it stays; one already too old when first seen is still filtered out."""
+    db, disc, ids = ctx
+    p1 = add_profile(db, {**PROFILE, "freshness": {"max_age_days": 14}})
+    fresh, _ = add_job(db, ids, 2, "NOC Analyst")
+    old, _ = add_job(db, ids, 3, "NOC Analyst")
+    seen = int(datetime(2020, 1, 10, 12, tzinfo=timezone.utc).timestamp() * 1000)  # years before today
+    db.execute("UPDATE jobs SET posted_at = '2020-01-01', first_seen_at_ms = ? WHERE id = ?", (seen, fresh))
+    db.execute("UPDATE jobs SET posted_at = '2019-12-01', first_seen_at_ms = ? WHERE id = ?", (seen, old))
+    filt(disc, [fresh, old])
+    p2 = add_profile(db, {**PROFILE, "freshness": {"max_age_days": 14},
+                          "title": {**PROFILE["title"], "include": PROFILE["title"]["include"] + ["it operations analyst"]}})
+    filt(disc, [fresh, old])  # the save's re-filter, years after both postings
+    verdicts = {(r["search_profile_id"], r["verdict"]) for r in results(db, fresh)}
+    assert verdicts == {(p1, "pass"), (p2, "pass")}
+    [*_, last] = results(db, old)
+    assert last["verdict"] == "reject" and json.loads(last["reasons"])["primary"] == "STALE_POSTING:2019-12-01"
+
+
+def test_a_ruleset_bump_is_noticed_so_the_agent_refilters_at_start(ctx):
+    """Only a profile save re-filtered, so a RULESET_VERSION bump would leave every job without a current verdict
+    and the lists empty until the next save; the agent checks this at start (agent.serve)."""
+    db, disc, ids = ctx
+    assert not pipeline.unfiltered_under_current_rules(db)  # no profile yet
+    add_profile(db)
+    job, _ = add_job(db, ids, 2, "NOC Analyst")
+    assert pipeline.unfiltered_under_current_rules(db)
+    filt(disc, pipeline.all_job_ids(db))  # the seeded job too
+    assert not pipeline.unfiltered_under_current_rules(db)
+    db.execute("UPDATE filter_results SET ruleset_version = 'rules-1'")  # as before a bump
+    assert pipeline.unfiltered_under_current_rules(db)
