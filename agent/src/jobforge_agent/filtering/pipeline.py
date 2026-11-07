@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import date
 
 from jobforge_agent.analysis.versions import EXTRACTION_PROMPT_VERSION, INTERPRETER_VERSION, SEGMENTER_VERSION
 from jobforge_agent.db import textpack
@@ -47,6 +48,20 @@ def active_profile(conn: sqlite3.Connection) -> ActiveProfile | None:
     if row[2] not in _compiled:
         _compiled[row[2]] = compile_profile(json.loads(row[2]))
     return ActiveProfile(row[0], row[1], _compiled[row[2]])
+
+
+def unfiltered_under_current_rules(conn: sqlite3.Connection) -> bool:
+    """Whether an open job whose text is kept has no verdict under the active profile and this RULESET_VERSION.
+    True after a ruleset bump (rules-2): only a profile save re-filtered before, so a bump left every job with no
+    current verdict and the lists empty until the next save. The agent re-filters at startup when this is true."""
+    profile = active_profile(conn)
+    if profile is None:
+        return False
+    return conn.execute(
+        f"SELECT 1 FROM jobs j JOIN raw_postings rp ON rp.id = j.current_raw_posting_id {textpack.JOIN} "
+        f"WHERE j.closed_at_ms IS NULL AND {textpack.KEPT} AND NOT EXISTS (SELECT 1 FROM filter_results fr "
+        "WHERE fr.raw_posting_id = j.current_raw_posting_id AND fr.search_profile_id = ? AND fr.ruleset_version = ?) LIMIT 1",
+        (profile.id, rules.RULESET_VERSION)).fetchone() is not None
 
 
 def reading_config_id(conn: sqlite3.Connection) -> int | None:
@@ -84,13 +99,13 @@ def job_view(conn: sqlite3.Connection, job_id: int) -> tuple[rules.JobView, int,
     """(view, current raw posting id, closed, text kept)."""
     row = conn.execute(
         f"SELECT j.title, j.location_text, {textpack.TEXT}, j.work_mode, j.salary_min, j.salary_max, j.salary_period, "
-        f"j.posted_at, j.current_raw_posting_id, j.closed_at_ms IS NOT NULL, {textpack.KEPT} FROM jobs j "
+        f"j.posted_at, j.current_raw_posting_id, j.closed_at_ms IS NOT NULL, {textpack.KEPT}, j.first_seen_at_ms FROM jobs j "
         f"JOIN raw_postings rp ON rp.id = j.current_raw_posting_id {textpack.JOIN} WHERE j.id = ?", (job_id,)).fetchone()
     if row is None:
         return None
     salary = Salary(row[4], row[5], row[6], "structured") if row[6] and (row[4] is not None or row[5] is not None) else None
     view = rules.JobView(title=row[0], location_text=row[1] or "", description=row[2] or "", work_mode=row[3],
-                         salary=salary, posted_at=row[7])
+                         salary=salary, posted_at=row[7], seen_on=date.fromtimestamp(row[11] / 1000))
     return view, row[8], bool(row[9]), bool(row[10])
 
 

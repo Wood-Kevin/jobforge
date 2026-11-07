@@ -367,8 +367,19 @@ long inference outage cannot grow the queue beyond the number of qualifying jobs
   the rejected view can show "also below the salary floor" without re-running anything.
 - The scanner's `CLOSED` rule is not ported: closure is `jobs.closed_at_ms` (3.3).
 - Clearance wording is recorded (`clearance_mention`) and never rejects.
-- `RULESET_VERSION` (`rules-1`) names the code's behavior; a rule change bumps it, so old
-  verdicts stay distinguishable. Results are keyed (raw posting, profile version, ruleset).
+- `RULESET_VERSION` (`rules-2`) names the code's behavior; a rule change bumps it, so old
+  verdicts stay distinguishable. Results are keyed (raw posting, profile version, ruleset). A bump
+  is noticed at agent start (`pipeline.unfiltered_under_current_rules`: an open job with kept text
+  and no verdict under the active profile and ruleset) and starts one re-filter (`refilter_on_start`);
+  before 0.3.27 only a profile save re-filtered.
+- **Posting age is judged on the day JobForge first saw the job** (`jobs.first_seen_at_ms`,
+  `JobView.seen_on`; rules-2, 2026-11-05). Under rules-1 it was judged on the day of filtering, so a
+  profile save (which re-filters everything) hid every job past `max_age_days` at once while
+  without a save they stayed: adding titles on 2026-11-05 dropped 29 of 92 passing jobs, all fresh
+  when found. Before/after on the real data: 39 open jobs pass everything else under rules-1, 68
+  under rules-2; the 29 that come back are exactly those, and no older posting reappears. Rejected:
+  re-judging age every day, which hides jobs you are working through as they age. A posting already
+  past the limit when first seen is still rejected.
 - **In the poll transaction:** new, materially changed and reopened jobs are filtered inside
   the same transaction that stores them, so once a profile exists a posting is never stored
   without a verdict. With no profile yet, postings are stored unfiltered and the first

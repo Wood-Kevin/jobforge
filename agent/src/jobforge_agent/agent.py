@@ -941,6 +941,9 @@ class AgentRuntime:
                  asyncio.create_task(self.analysis.run(self.stop_event), name="analysis")]
         for t in tasks:
             t.add_done_callback(self._task_finished)
+        if filter_pipeline.unfiltered_under_current_rules(self.discovery_conn):
+            self.log.info("refilter_on_start", ruleset=filter_rules.RULESET_VERSION)
+            self.start_refilter()
         stop_task = asyncio.create_task(self.stop_event.wait())
         done, _ = await asyncio.wait({server_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
         if server_task in done and not self.stop_event.is_set():

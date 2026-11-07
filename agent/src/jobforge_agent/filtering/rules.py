@@ -9,6 +9,12 @@ Behavior is the scanner's, rule for rule, so its tuned results carry over. Diffe
 
 RULESET_VERSION names this code's behavior. Bump it whenever a rule changes meaning, so
 filter_results written by the old rules stay distinguishable from new ones.
+
+rules-2 (2026-11-05): a posting's age is judged on the day JobForge first saw the job (`JobView.seen_on`),
+not on the day it is filtered. Under rules-1 every profile save re-judged age as of that day, so saving
+"What you're looking for" hid every job past the age limit at once (29 of 92, Kevin: "jobs dropped almost
+in half"), while without a save they stayed. Rejected: re-judging age daily, which hides jobs you are
+working through as they age.
 """
 from __future__ import annotations
 
@@ -19,7 +25,7 @@ from datetime import date, timedelta
 from jobforge_agent.filtering.profile import CompiledProfile, norm
 from jobforge_agent.filtering.salary import Salary, parse_salary
 
-RULESET_VERSION = "rules-1"
+RULESET_VERSION = "rules-2"
 
 _REMOTE_WORD = re.compile(r"(?<!\w)(remote|anywhere|distributed|work from home|wfh)(?!\w)", re.I)
 _HYBRID_WORD = re.compile(r"(?<!\w)hybrid(?!\w)", re.I)
@@ -52,6 +58,7 @@ class JobView:
     work_mode: str | None = None          # from the source API when it said so
     salary: Salary | None = None          # structured salary from the source API
     posted_at: str | None = None
+    seen_on: date | None = None           # the day JobForge first saw the job; age is judged on it (rules-2)
 
 
 @dataclass
@@ -213,7 +220,7 @@ def evaluate(job: JobView, p: CompiledProfile, today: date | None = None) -> Fil
             posted = date.fromisoformat(job.posted_at[:10])
         except ValueError:
             posted = None
-        if posted and posted < (today or date.today()) - timedelta(days=int(p.max_age_days)):
+        if posted and posted < (job.seen_on or today or date.today()) - timedelta(days=int(p.max_age_days)):
             failed.append(f"STALE_POSTING:{posted.isoformat()}")
     sal = job.salary or parse_salary(job.description)
     if sal is not None and p.floor_annual:
