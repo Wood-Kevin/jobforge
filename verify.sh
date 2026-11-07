@@ -456,6 +456,20 @@ if run logs; then
     bash -c "grep -hE 'background_task_died|ipc_unhandled_error|poll_internal_error|stored_answer_unreadable' '$DATA/logs/agent.jsonl' 2>/dev/null | tail -20"
   probe "Event loop held over 1.5 s (event_loop_blocked, event_loop_still_blocked; 0.3.26) and the host's not-answering lines" \
     bash -c "grep -hE 'event_loop_(still_)?blocked' '$DATA/logs/agent.jsonl' 2>/dev/null | tail -10; grep -h 'NotResponding' '$DATA/logs/host.log' 2>/dev/null | tail -5"
+  probe "Event loop holds by agent version and where they started (innermost JobForge frame of stack_first): count, longest s. 0.3.28 moved board parsing, filter rules and the nightly backup off the loop" \
+    "$PY" -I -c "
+import json, sys, collections
+seen, version = collections.defaultdict(list), '?'
+for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+    if not line.startswith('{'): continue
+    d = json.loads(line)
+    if d.get('event') == 'agent_start': version = d.get('version', '?')
+    elif d.get('event') == 'event_loop_blocked':
+        frames = [f for f in d.get('stack_first') or [] if f.startswith('jobforge_agent/')]
+        seen[(version, frames[-1] if frames else '(no JobForge frame)')].append(d['seconds'])
+for (v, where), s in sorted(seen.items()):
+    print(v, where, len(s), max(s))
+" "$DATA/logs/agent.jsonl"
   probe "agent.jsonl" tail -50 "$DATA/logs/agent.jsonl"
   probe "host.log" tail -50 "$DATA/logs/host.log"
 fi
