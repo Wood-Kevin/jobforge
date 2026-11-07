@@ -35,10 +35,13 @@ def register(conn: sqlite3.Connection) -> None:
     conn.create_function(SQL_FUNCTION, 1, unpack, deterministic=True)
 
 
-def store(conn: sqlite3.Connection, raw_id: int, description_raw: str | None, description_text: str | None) -> None:
-    """Keep a posting version's text (no-op if it is already kept)."""
+def store(conn: sqlite3.Connection, raw_id: int, description_raw: str | None, description_text: str | None,
+          packed: tuple[bytes | None, bytes | None] | None = None) -> None:
+    """Keep a posting version's text (no-op if it is already kept). `packed` is pack() of the two texts, done
+    earlier off the event loop (discovery/changes.py prepare_listing)."""
+    raw_z, text_z = packed if packed is not None else (pack(description_raw), pack(description_text))
     conn.execute("INSERT INTO posting_texts (raw_posting_id, description_raw_z, description_text_z) VALUES (?, ?, ?) "
-                 "ON CONFLICT (raw_posting_id) DO NOTHING", (raw_id, pack(description_raw), pack(description_text)))
+                 "ON CONFLICT (raw_posting_id) DO NOTHING", (raw_id, raw_z, text_z))
 
 
 def drop(conn: sqlite3.Connection, raw_id: int) -> int:

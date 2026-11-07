@@ -55,3 +55,31 @@ def test_backup_leaves_no_side_files(db, paths):
     dest = backup.backup_to(paths.db, paths.backups / "daily-x.db")
     assert backup.integrity(dest) == "ok" and backup.schema_version(dest) >= 1
     assert sorted(p.name for p in paths.backups.iterdir()) == ["daily-x.db"]
+
+
+def test_the_nightly_backup_runs_off_the_event_loop(paths, monkeypatch):
+    # Copying and integrity-checking the whole database held the loop 4-5 s a night (loopwatch, 2026-11-07),
+    # and the loop answers the window's health check.
+    import asyncio
+    import threading
+
+    from jobforge_agent.agent import AgentRuntime
+    runtime = AgentRuntime(paths)
+    runtime.start()
+    threads = []
+
+    def recording(*a, **kw):
+        threads.append(threading.get_ident())
+        runtime.stop_event.set()
+        return None
+    monkeypatch.setattr(backup, "daily_backup", recording)
+
+    async def go():
+        runtime.stop_event = asyncio.Event()
+        await asyncio.wait_for(runtime.maintenance(), timeout=10)
+        return threading.get_ident()
+    try:
+        loop_thread = asyncio.run(go())
+    finally:
+        runtime.finish()
+    assert len(threads) == 1 and threads[0] != loop_thread and runtime.last_maintenance_error is None

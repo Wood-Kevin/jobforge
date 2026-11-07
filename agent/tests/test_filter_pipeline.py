@@ -13,7 +13,7 @@ from conftest import NOW, seed_basics
 from jobforge_agent.db.connect import open_connection
 from jobforge_agent.filtering import pipeline, rules
 from jobforge_agent.filtering.profile import ProfileError, compile_profile, from_scanner_config
-from test_discovery_scheduler import env, run  # noqa: F401  (fixture reused for the poll test)
+from test_discovery_scheduler import env, run  # noqa: F401  (fixture reused for the poll tests)
 from test_ipc import AUTH, _run
 
 PROFILE = {
@@ -359,3 +359,125 @@ def test_a_ruleset_bump_is_noticed_so_the_agent_refilters_at_start(ctx):
     assert not pipeline.unfiltered_under_current_rules(db)
     db.execute("UPDATE filter_results SET ruleset_version = 'rules-1'")  # as before a bump
     assert pipeline.unfiltered_under_current_rules(db)
+
+
+# ----- a poll's CPU-only work runs off the event loop (0.3.28) -----
+
+def _board_postings(slug, posted="2026-10-01"):
+    from jobforge_agent.discovery.models import RawJob
+    from jobforge_agent.filtering.salary import Salary
+    rows = [("1", "NOC Engineer", "Monitor the network.", Salary(25, 31, "HOUR", "$25-31")),  # whole numbers: read back as REAL
+            ("2", "Senior NOC Engineer", "Lead the NOC.", None),
+            ("3", "Sales Representative", "Sell things.", None),
+            ("4", "NOC Technician", "Watch alerts.", Salary(20, 22, "HOUR", "$20-22")),       # under the 50k floor
+            ("5", "Systems Administrator", "Pays $90,000 - $110,000 a year.", None)]
+    return [RawJob(ats="greenhouse", slug=slug, native_id=n, company="Acme", title=t, location_text="Remote - US",
+                   listing_url=f"https://x/{slug}/{n}", apply_url=f"https://x/{slug}/{n}", description=d,
+                   description_raw=f"<p>{d}</p>", posted_at=posted, salary=s, item={"id": n, "t": t})
+            for n, t, d, s in rows]
+
+
+def _apply(disc, employer, raws, prepared):
+    from jobforge_agent.discovery import changes
+    fetch = disc.execute("INSERT INTO source_fetches (employer_id, started_at_ms, finished_at_ms, outcome) VALUES (?, ?, ?, 'OK') "
+                         "RETURNING id", (employer.id, NOW, NOW)).fetchone()[0]
+    disc.execute("BEGIN IMMEDIATE")
+    counts = changes.apply_listing(disc, employer, raws, fetch, NOW, prepared)
+    stats = pipeline.filter_jobs(disc, counts.touched, NOW, precomputed=prepared.precomputed if prepared else None)
+    disc.execute("COMMIT")
+    return counts, stats
+
+
+def _employer(db, slug):
+    from jobforge_agent.discovery.models import Employer
+    eid = db.execute("INSERT INTO employers (source_id, slug, display_name) VALUES ((SELECT id FROM sources WHERE kind = 'greenhouse'), "
+                     "?, 'Acme') RETURNING id", (slug,)).fetchone()[0]
+    return Employer(eid, "greenhouse", slug, "Acme")
+
+
+def _stored(db, employer_id):
+    return [(r[0], r[1], r[2], r[3]) for r in db.execute(
+        "SELECT j.native, fr.verdict, fr.reasons, pt.description_text_z FROM (SELECT id, current_raw_posting_id, "
+        "substr(source_job_id, length(source_job_id)) AS native FROM jobs WHERE employer_id = ?) j "
+        "JOIN filter_results fr ON fr.job_id = j.id LEFT JOIN posting_texts pt ON pt.raw_posting_id = j.current_raw_posting_id "
+        "ORDER BY j.native", (employer_id,))]
+
+
+def test_work_prepared_off_the_loop_stores_exactly_what_evaluating_in_the_transaction_stores(ctx):
+    from jobforge_agent.discovery import changes
+    db, disc, _ = ctx
+    add_profile(db)
+    plain, ahead = _employer(db, "plain"), _employer(db, "ahead")
+    _, stats_plain = _apply(disc, plain, _board_postings("plain"), None)
+    raws = _board_postings("ahead")
+    prepared = changes.prepare_listing(raws, changes.known_postings(disc, ahead.id), pipeline.active_profile(disc), NOW)
+    counts, stats_ahead = _apply(disc, ahead, raws, prepared)
+    assert stats_plain.outcomes_reused == 0
+    assert stats_ahead.outcomes_reused == len(counts.touched) == 5  # every verdict came from the thread's work
+    assert [r[1] for r in _stored(db, ahead.id)] == ["pass", "reject", "reject", "reject", "pass"]
+    # Same verdicts, same reasons text (salary "min": 25.0, as the REAL column reads back), same packed text.
+    assert _stored(db, ahead.id) == _stored(db, plain.id)
+
+
+def test_an_outcome_prepared_from_stale_state_is_never_used(ctx):
+    from jobforge_agent.discovery import changes
+    db, disc, _ = ctx
+    add_profile(db, {**PROFILE, "freshness": {"max_age_days": 14}})
+    employer = _employer(db, "acme2")
+    raws = _board_postings("acme2", posted=datetime.fromtimestamp(NOW / 1000 - 5 * 86_400).date().isoformat())[:1]
+    _apply(disc, employer, raws, None)  # NOC Engineer, first seen 5 days after it was posted: passes
+    job = db.execute("SELECT id FROM jobs WHERE employer_id = ?", (employer.id,)).fetchone()[0]
+    profile = pipeline.active_profile(disc)
+
+    def refilter(precomputed):
+        stats = pipeline.FilterStats()
+        disc.execute("BEGIN IMMEDIATE")
+        outcome = pipeline.filter_job(disc, job, profile, NOW, stats, None, False, precomputed.outcomes)
+        disc.execute("ROLLBACK")
+        return outcome, stats.outcomes_reused
+
+    # Prepared as if the job were new a month later (its posting would then be stale), but it was first seen
+    # 5 days after it was posted: the view differs, so the guess is not used.
+    looked_new = changes.prepare_listing(raws, {}, profile, NOW + 30 * 86_400_000)
+    assert next(iter(looked_new.precomputed.outcomes.values())).primary.startswith("STALE_POSTING")
+    outcome, reused = refilter(looked_new.precomputed)
+    assert reused == 0 and outcome.passed
+    # A guess with the right view is used ...
+    right = changes.prepare_listing(raws, {}, profile, NOW)
+    assert refilter(right.precomputed)[1] == 1
+    # ... and nothing is worked out for a posting that is unchanged, open and keeps its text (it is not filtered).
+    assert changes.prepare_listing(raws, changes.known_postings(disc, employer.id), profile, NOW).precomputed.outcomes == {}
+    # The right view, prepared under a profile that is no longer the active one: filter_jobs uses none of it.
+    old = changes.prepare_listing(raws, {}, pipeline.ActiveProfile(
+        0, 0, compile_profile({**PROFILE, "title": {**PROFILE["title"], "include": ["sales"]}})), NOW)
+    db.execute("DELETE FROM posting_analyses")
+    disc.execute("BEGIN IMMEDIATE")
+    stats = pipeline.filter_jobs(disc, [job], NOW, precomputed=old.precomputed)
+    disc.execute("ROLLBACK")
+    assert stats.outcomes_reused == 0 and stats.passed == 1
+
+
+def test_a_poll_parses_and_runs_the_filter_rules_off_the_event_loop(env, monkeypatch):  # noqa: F811
+    import threading
+    from jobforge_agent.discovery import adapters, changes
+    add_profile(env.db, {**PROFILE, "title": {**PROFILE["title"], "include": [".+"]}})
+    env.add("cloudflare")
+    seen: dict[str, list[int]] = {"parse": [], "evaluate": []}
+
+    def recording(name, fn):
+        def wrapper(*a, **kw):
+            seen[name].append(threading.get_ident())
+            return fn(*a, **kw)
+        return wrapper
+    monkeypatch.setattr(adapters, "parse_listing", recording("parse", adapters.parse_listing))
+    monkeypatch.setattr(changes, "evaluate", recording("evaluate", changes.evaluate))
+    monkeypatch.setattr(rules, "evaluate", recording("evaluate", rules.evaluate))
+
+    async def poll():
+        loop_thread = threading.get_ident()
+        await env.poll_due()
+        return loop_thread
+    loop_thread = run(poll())
+    assert env.db.execute("SELECT count(DISTINCT job_id) FROM filter_results").fetchone()[0] == 3
+    assert len(seen["parse"]) == 1 and len(seen["evaluate"]) == 3  # each posting evaluated once, on the thread
+    assert loop_thread not in seen["parse"] + seen["evaluate"]

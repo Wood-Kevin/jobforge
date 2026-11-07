@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -109,6 +110,36 @@ def job_view(conn: sqlite3.Connection, job_id: int) -> tuple[rules.JobView, int,
     return view, row[8], bool(row[9]), bool(row[10])
 
 
+def view_from_raw(r, first_seen_at_ms: int) -> rules.JobView:
+    """The view job_view reads once discovery has stored the posting r (a RawJob) for a job first seen then.
+    Built off the event loop for Precomputed; it must stay field for field what job_view builds, or the
+    outcomes computed from it are never used (test_filter_pipeline pins that)."""
+    s = r.salary
+    # jobs.salary_min/max are REAL columns: a board's 25 is read back as 25.0, and the stored reasons show it.
+    as_real = lambda v: None if v is None else float(v)  # noqa: E731
+    salary = (Salary(as_real(s.min), as_real(s.max), s.period, "structured")
+              if s and s.period and (s.min is not None or s.max is not None) else None)
+    return rules.JobView(title=r.title, location_text=r.location_text or "", description=r.description or "",
+                         work_mode=r.workplace, salary=salary, posted_at=r.posted_at,
+                         seen_on=date.fromtimestamp(first_seen_at_ms / 1000))
+
+
+def view_key(view: rules.JobView) -> tuple:
+    # repr(salary) too: 25 == 25.0 as a tuple key, but the stored reasons would differ ("min": 25 vs 25.0).
+    return dataclasses.astuple(view), repr(view.salary)
+
+
+@dataclass
+class Precomputed:
+    """Filter outcomes worked out on a worker thread before a poll's write transaction (discovery/changes.py
+    prepare_listing; 0.3.28), keyed by view_key. The rules are the slow part of filtering a large board (a
+    49 MB listing: 2.8 s of the 4.2 s its transaction held the event loop), and they read only the view and
+    the compiled profile. So an outcome is used only for an identical view under the same compiled profile,
+    and anything else is evaluated as before: a stale guess costs time, never a different verdict."""
+    compiled: CompiledProfile
+    outcomes: dict[tuple, rules.FilterOutcome]
+
+
 def queue_analysis(conn: sqlite3.Connection, job_id: int, raw_id: int, model_config_id: int, now: int) -> bool:
     """Queue analysis of the job's current posting version; True if a new pending row was created.
     A posting already read at these versions is not read again, whichever config read it (SPEC D18: a reading
@@ -160,10 +191,12 @@ class FilterStats:
     skipped_no_model: int = 0
     waiting_for_text: int = 0  # text dropped earlier; filtered when the board's next full fetch brings it back
     texts_dropped: int = 0
+    outcomes_reused: int = 0  # verdicts taken from Precomputed instead of evaluated in the transaction
 
 
 def filter_job(conn: sqlite3.Connection, job_id: int, profile: ActiveProfile, now: int, stats: FilterStats,
-               model_config_id: int | None, emit_event: bool) -> rules.FilterOutcome | None:
+               model_config_id: int | None, emit_event: bool,
+               known: dict[tuple, rules.FilterOutcome] | None = None) -> rules.FilterOutcome | None:
     """Filter one job's current posting. The caller holds the write transaction."""
     got = job_view(conn, job_id)
     if got is None:
@@ -172,7 +205,11 @@ def filter_job(conn: sqlite3.Connection, job_id: int, profile: ActiveProfile, no
     if not kept:
         stats.waiting_for_text += 1
         return None
-    outcome = rules.evaluate(view, profile.compiled)
+    outcome = known.get(view_key(view)) if known else None
+    if outcome is None:
+        outcome = rules.evaluate(view, profile.compiled)
+    else:
+        stats.outcomes_reused += 1
     cur = conn.execute(
         "INSERT INTO filter_results (job_id, raw_posting_id, search_profile_id, ruleset_version, verdict, reasons, created_at_ms) "
         "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (raw_posting_id, search_profile_id, ruleset_version) DO NOTHING",
@@ -201,7 +238,8 @@ def filter_job(conn: sqlite3.Connection, job_id: int, profile: ActiveProfile, no
     return outcome
 
 
-def filter_jobs(conn: sqlite3.Connection, job_ids: list[int], now: int, *, emit_events: bool = True) -> FilterStats | None:
+def filter_jobs(conn: sqlite3.Connection, job_ids: list[int], now: int, *, emit_events: bool = True,
+                precomputed: Precomputed | None = None) -> FilterStats | None:
     """Filter jobs with the active profile; None if no profile exists yet. Then nothing has passed,
     so their text is dropped; after a profile is saved, the next full fetch brings it back."""
     profile = active_profile(conn)
@@ -213,8 +251,9 @@ def filter_jobs(conn: sqlite3.Connection, job_ids: list[int], now: int, *, emit_
         return None
     stats = FilterStats()
     model_id = reading_config_id(conn)
+    known = precomputed.outcomes if precomputed is not None and precomputed.compiled is profile.compiled else None
     for job_id in job_ids:
-        filter_job(conn, job_id, profile, now, stats, model_id, emit_events)
+        filter_job(conn, job_id, profile, now, stats, model_id, emit_events, known)
     return stats
 
 

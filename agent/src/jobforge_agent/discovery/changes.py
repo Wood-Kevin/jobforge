@@ -23,8 +23,8 @@ from jobforge_agent.db import textpack
 from jobforge_agent.discovery.adapters import ADAPTER_VERSION
 from jobforge_agent.discovery.models import Employer, RawJob
 from jobforge_agent.discovery.text import collapse_ws
-from jobforge_agent.filtering.pipeline import WANTS_TEXT
-from jobforge_agent.filtering.rules import RULESET_VERSION
+from jobforge_agent.filtering.pipeline import WANTS_TEXT, ActiveProfile, Precomputed, view_from_raw, view_key
+from jobforge_agent.filtering.rules import RULESET_VERSION, evaluate
 
 CLOSE_AFTER_MISSING = 2
 _TRACKING_PARAMS = {"gh_src", "source", "src", "ref", "lever-source", "lever-origin", "utm_id"}
@@ -90,7 +90,51 @@ def _event(conn, type_: str, job_id: int, employer_id: int, now: int) -> None:
                  (type_, job_id, employer_id, now))
 
 
-def _insert_raw(conn, employer: Employer, r: RawJob, fetch_id: int, now: int, material: str, payload: str) -> int:
+@dataclass
+class Prepared:
+    """The CPU-only part of applying and filtering one listing, done on a worker thread before the poll's write
+    transaction (prepare_listing; 0.3.28). A 49 MB board held the event loop 4.2 s in that transaction, mostly
+    filter rules and zlib; the loop also answers the window, so the window said the agent was not responding.
+    Every entry is a pure function of one posting, used only for that posting (by source_job_id) or that exact
+    view (Precomputed), so a guess made from database state that has since moved costs time, never correctness.
+    Rejected: running the transaction itself on a thread with its own connection. The loop's other writers
+    (heartbeat, IPC, workers) would then wait on its write lock in busy_timeout, which blocks the loop too."""
+    hashes: dict[str, tuple[str, str]]                       # source_job_id -> (material, payload) sha256
+    packed: dict[str, tuple[bytes | None, bytes | None]]     # source_job_id -> textpack.pack of (raw, text)
+    precomputed: Precomputed | None
+
+
+def known_postings(conn: sqlite3.Connection, employer_id: int) -> dict[str, tuple[int, str, bool, bool]]:
+    """source_job_id -> (first seen, current material sha256, closed, text wanted) for prepare_listing."""
+    return {r[0]: (r[1], r[2], bool(r[3]), bool(r[4])) for r in conn.execute(
+        f"SELECT j.source_job_id, j.first_seen_at_ms, rp.material_sha256, j.closed_at_ms IS NOT NULL, {WANTS_TEXT} "
+        f"FROM jobs j JOIN raw_postings rp ON rp.id = j.current_raw_posting_id {textpack.JOIN} WHERE j.employer_id = ?",
+        (RULESET_VERSION, employer_id))}
+
+
+def prepare_listing(raws: list[RawJob], known: dict[str, tuple[int, str, bool, bool]], profile: ActiveProfile | None,
+                    now: int) -> Prepared:
+    """Runs off the event loop: touches no database. Text and verdicts are worked out only for the postings
+    apply_listing will store or filter going by `known` (new, materially changed, closed, or text wanted)."""
+    hashes: dict[str, tuple[str, str]] = {}
+    packed: dict[str, tuple[bytes | None, bytes | None]] = {}
+    outcomes: dict = {}
+    for r in raws:  # a repeated id: the last one wins, as in _dedupe
+        sid = r.source_job_id
+        material = material_sha256(r)
+        hashes[sid] = (material, payload_sha256(r.item))
+        k = known.get(sid)
+        if k is not None and k[1] == material and not k[2] and not k[3]:
+            continue  # unchanged, open, text not wanted: neither stored nor filtered
+        packed[sid] = (textpack.pack(r.description_raw), textpack.pack(r.description))
+        if profile is not None:
+            view = view_from_raw(r, k[0] if k is not None else now)
+            outcomes[view_key(view)] = evaluate(view, profile.compiled)
+    return Prepared(hashes, packed, Precomputed(profile.compiled, outcomes) if profile is not None else None)
+
+
+def _insert_raw(conn, employer: Employer, r: RawJob, fetch_id: int, now: int, material: str, payload: str,
+                packed=None) -> int:
     existing = conn.execute("SELECT id FROM raw_postings WHERE source_job_id = ? AND material_sha256 = ?",
                             (r.source_job_id, material)).fetchone()
     if existing:
@@ -104,7 +148,7 @@ def _insert_raw(conn, employer: Employer, r: RawJob, fetch_id: int, now: int, ma
             "payload, payload_sha256, material_sha256, adapter_version) VALUES (?, ?, ?, ?, ?, ?, 'null', ?, ?, ?) RETURNING id",
             (employer.id, r.source_job_id, now, fetch_id, r.listing_url, r.apply_url, payload, material,
              ADAPTER_VERSION[employer.kind])).fetchone()[0]
-    textpack.store(conn, raw_id, r.description_raw, r.description)
+    textpack.store(conn, raw_id, r.description_raw, r.description, packed)
     return raw_id
 
 
@@ -122,17 +166,20 @@ def _job_fields(r: RawJob) -> tuple:
             s.min if s else None, s.max if s else None, s.period if s else None, r.posted_at)
 
 
-def apply_listing(conn: sqlite3.Connection, employer: Employer, raws: list[RawJob], fetch_id: int, now: int) -> ChangeCounts:
+def apply_listing(conn: sqlite3.Connection, employer: Employer, raws: list[RawJob], fetch_id: int, now: int,
+                  prepared: Prepared | None = None) -> ChangeCounts:
     """Apply one successful, complete listing. The caller holds the write transaction."""
     listing = _dedupe(raws)
     counts = ChangeCounts(touched=[])
+    hashes = prepared.hashes if prepared is not None else {}
+    packs = prepared.packed if prepared is not None else {}
     for sid, r in listing.items():
-        material, payload = material_sha256(r), payload_sha256(r.item)
+        material, payload = hashes.get(sid) or (material_sha256(r), payload_sha256(r.item))
         row = conn.execute(
             "SELECT j.id, j.last_payload_sha256, j.closed_at_ms, rp.material_sha256 FROM jobs j "
             "JOIN raw_postings rp ON rp.id = j.current_raw_posting_id WHERE j.source_job_id = ?", (sid,)).fetchone()
         if row is None:
-            raw_id = _insert_raw(conn, employer, r, fetch_id, now, material, payload)
+            raw_id = _insert_raw(conn, employer, r, fetch_id, now, material, payload, packs.get(sid))
             job_id = conn.execute(
                 "INSERT INTO jobs (source_job_id, employer_id, current_raw_posting_id, last_payload_sha256, title, company, "
                 "location_text, work_mode, salary_min, salary_max, salary_period, posted_at, first_seen_at_ms, last_seen_at_ms) "
@@ -148,7 +195,7 @@ def apply_listing(conn: sqlite3.Connection, employer: Employer, raws: list[RawJo
             counts.reopened += 1
             counts.touched.append(job_id)
         if current_material != material:
-            raw_id = _insert_raw(conn, employer, r, fetch_id, now, material, payload)
+            raw_id = _insert_raw(conn, employer, r, fetch_id, now, material, payload, packs.get(sid))
             conn.execute(
                 "UPDATE jobs SET current_raw_posting_id = ?, last_payload_sha256 = ?, title = ?, company = ?, location_text = ?, "
                 "work_mode = ?, salary_min = ?, salary_max = ?, salary_period = ?, posted_at = ?, last_seen_at_ms = ?, "
@@ -168,7 +215,7 @@ def apply_listing(conn: sqlite3.Connection, employer: Employer, raws: list[RawJo
                 counts.unchanged += 1
             raw_id = _wants_text(conn, job_id)
             if raw_id is not None:  # dropped as rejected, wanted again: keep it and let the filter decide
-                textpack.store(conn, raw_id, r.description_raw, r.description)
+                textpack.store(conn, raw_id, r.description_raw, r.description, packs.get(sid))
                 counts.text_restored += 1
                 if job_id not in counts.touched:
                     counts.touched.append(job_id)

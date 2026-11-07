@@ -452,13 +452,13 @@ One process, one asyncio event loop, these tasks:
 | Task | Does | Never does |
 |---|---|---|
 | scheduler | claim, recover, re-spread, reschedule | call inference |
-| pollers (per-host semaphores) | HTTP fetch, change detection, filter, enqueue | call inference |
+| pollers (per-host semaphores) | HTTP fetch, change detection, filter, enqueue (parsing and the CPU-only part of change detection and filtering on a worker thread, 0.3.28) | call inference; touch the database from the worker thread |
 | inference health probe | `GET /v1/models` every 30 s (60 s -> 15 min backoff while down) | — |
 | analysis/evaluation worker | claim one item, call the model, persist results | run while health says down; hold a DB transaction during a model call |
 | recompute | rule/profile version changes -> new recommendations, no model calls (P1.7: the worker loop's `sync` step, run every iteration whether or not inference is up, and `POST /v1/recompute`) | call inference |
 | IPC server | serve the UI | write outside the user-action connection's allow-list |
 | event broadcaster | after each commit, read new `change_events` rows and push them to subscribers | send uncommitted data |
-| backup | daily online backup + pre-migration backup | — |
+| backup | daily online backup + pre-migration backup (the daily one on a worker thread, 0.3.28) | — |
 | loop watchdog (`loopwatch.py`) | a beat on the loop every 0.25 s; a thread off the loop samples the loop thread's stack while the beat is more than 1.5 s old and logs `event_loop_blocked` (seconds, first and last stack: file, line, function only) when it returns, `event_loop_still_blocked` once past 10 s; `/v1/health` reports `loop_blocked_max_s` | touch the database; log values |
 
 **Everything shares the loop, so synchronous work blocks the host's health check** (3 s, two
@@ -466,8 +466,26 @@ misses show "The agent is not responding"). 0.3.24 made the worker hand the loop
 unit of work; 0.3.25 still showed two stalls on 2026-11-05, one during about 200 re-checks from
 three "I don't have this" clicks in 17 s (each finished re-check also makes the window reload its
 job list and questions, ~0.2 s each of synchronous queries on the loop, measured on a copy) and
-one with no re-check running. The watchdog (0.3.26) was added to name the code instead of guessing;
-the fix waits for its log lines.
+one with no re-check running. The watchdog (0.3.26) was added to name the code instead of guessing.
+In its first day it logged 33 holds of 1.5-9.8 s, and the long ones all started in three places:
+turning a large board's listing into text (`discovery/text.py html_to_text`), the poll's write
+transaction (filter rules, zlib, hashing for thousands of postings), and the nightly backup
+(`db/backup.py`). Measured on a copy with five boards of 2,600-4,700 postings (25-49 MB): parsing
+0.7-2.5 s, the transaction 3.0-5.1 s.
+
+**CPU-only work runs on a worker thread; database work stays on the loop thread** (0.3.28). A
+poll parses the listing with `asyncio.to_thread`, reads what the database already holds for that
+board (`changes.known_postings`, one query), and then works out on a thread everything the
+transaction will need for the postings it will store or filter: hashes, packed text, and filter
+outcomes (`changes.prepare_listing`). The transaction uses an outcome only for an identical view
+under the same compiled profile (`pipeline.Precomputed`, keyed with `repr(salary)` so 25 and 25.0
+differ, because the stored reasons would), so a guess from state that moved since is evaluated
+again and never changes a verdict. Measured on the same five boards: the transaction now holds the
+loop 0.24-0.35 s, and the stored verdicts, reasons and packed texts are byte-identical to the old
+path. The nightly backup runs on a thread too (it opens its own connections and writes only files).
+Rejected: running the transaction on a thread with its own connection. The loop's other writers
+(heartbeat, IPC, workers) would then wait on its write lock inside `busy_timeout`, which blocks the
+loop just the same, and two writers would break "one transaction at a time" that the code relies on.
 
 **Evaluation resumes by itself.** When the health probe flips back to up, it
 wakes the worker, which drains `pending` items oldest first. Nothing needs a

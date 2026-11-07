@@ -892,7 +892,9 @@ class AgentRuntime:
         assert self.stop_event is not None and self.lifecycle is not None
         while not self.stop_event.is_set():
             try:
-                made = backup.daily_backup(self.paths.db, self.paths.backups)
+                # On a worker thread: copying and integrity-checking the whole database held the event loop
+                # 4-5 s each night (loopwatch, 2026-11-07). It opens its own connections and writes only files.
+                made = await asyncio.to_thread(backup.daily_backup, self.paths.db, self.paths.backups)
                 if made:
                     self.log.info("daily_backup", path=str(made), integrity="ok")
                 pruned = prune_change_events(self.lifecycle, now_ms())

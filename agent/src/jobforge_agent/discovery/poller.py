@@ -1,8 +1,13 @@
 """One employer poll (ARCHITECTURE 3.3).
 
 claim (scheduler, own transaction) -> robots -> conditional GET (no transaction open) ->
-apply changes + finish + reschedule (one transaction). No transaction ever spans the
-network await (ARCHITECTURE 3.4).
+parse + prepare on a worker thread -> apply changes + finish + reschedule (one transaction).
+No transaction ever spans the network await (ARCHITECTURE 3.4).
+
+Parsing a listing and the CPU-only part of applying it (changes.prepare_listing) run on a worker
+thread: on the event loop a 49 MB board held it 2 s to parse and 4 s in the transaction, and the
+loop also answers the window's health check (loopwatch.py found these, 2026-11-07). The thread
+touches no database; every query and write stays on the loop thread's connection.
 """
 from __future__ import annotations
 
@@ -61,6 +66,7 @@ async def poll(conn: sqlite3.Connection, http: HttpClient, claim: Claim, now_fn,
     url = adapters.list_url(claim.kind, claim.slug)
     counts = None
     raws = None
+    prepared = None
     try:
         rules, robots_expiry = await _robots(conn, http, claim, now_fn(), rec)
         if not rules.allows(USER_AGENT, url):
@@ -85,10 +91,13 @@ async def poll(conn: sqlite3.Connection, http: HttpClient, claim: Claim, now_fn,
                 rec.outcome = "NOT_MODIFIED"
             elif 200 <= r.status < 300:
                 try:
-                    raws = adapters.parse_listing(employer, json.loads(r.body))
+                    raws = await asyncio.to_thread(_parse, employer, r.body)
                 except (ValueError, adapters.ParseError, KeyError) as exc:
                     rec.error = f"parse: {type(exc).__name__}: {exc}"
                 else:
+                    known = changes.known_postings(conn, claim.employer_id)
+                    prepared = await asyncio.to_thread(changes.prepare_listing, raws, known,
+                                                       pipeline.active_profile(conn), now_fn())
                     rec.outcome = "OK" if raws else "EMPTY"
                     rec.complete = True
                     rec.postings_seen = len(raws)
@@ -108,16 +117,20 @@ async def poll(conn: sqlite3.Connection, http: HttpClient, claim: Claim, now_fn,
         # (scheduler.claim_due). The poll is an ERROR with the reason in Status, and backs off.
         rec.outcome, rec.complete, raws = "ERROR", False, None
         rec.error = f"internal: {type(exc).__name__}: {exc}"[:500]
-    return _close(conn, claim, rec, now_fn(), rng, raws, employer)
+    return _close(conn, claim, rec, now_fn(), rng, raws, employer, prepared)
 
 
-def _close(conn, claim, rec: FetchRecord, now: int, rng, raws, employer) -> PollResult:
+def _parse(employer: Employer, body: bytes):
+    return adapters.parse_listing(employer, json.loads(body))
+
+
+def _close(conn, claim, rec: FetchRecord, now: int, rng, raws, employer, prepared: changes.Prepared | None = None) -> PollResult:
     events = 0
     conn.execute("BEGIN IMMEDIATE")
     try:
         if rec.outcome in ("OK", "EMPTY") and raws is not None:
             try:
-                counts = changes.apply_listing(conn, employer, raws, claim.fetch_id, now)
+                counts = changes.apply_listing(conn, employer, raws, claim.fetch_id, now, prepared)
             except changes.CollisionError as exc:
                 # Roll back the half-applied listing; record the poll as an error instead.
                 conn.execute("ROLLBACK")
@@ -132,7 +145,8 @@ def _close(conn, claim, rec: FetchRecord, now: int, rng, raws, employer) -> Poll
                 events = counts.events
                 # Filter new/changed postings in the same transaction: a posting is never stored
                 # without its filter verdict once a search profile exists.
-                stats = pipeline.filter_jobs(conn, counts.touched, now)
+                stats = pipeline.filter_jobs(conn, counts.touched, now,
+                                             precomputed=prepared.precomputed if prepared is not None else None)
                 if stats is not None:
                     events += stats.queued
         elif rec.outcome == "NOT_MODIFIED":
