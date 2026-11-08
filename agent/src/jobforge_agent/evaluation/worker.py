@@ -11,6 +11,9 @@ Attempt accounting matches analysis (worker.py there): unavailable -> back to pe
 timeout / HTTP error -> one attempt, failed after 3; length -> failed budget_exhausted;
 context overflow -> failed; schema-invalid twice -> failed invalid_output; a bug in E4-E6 or
 persist -> failed internal_error, the loop goes on.
+A cloud config asks the same request vote.samples() times, one after another, and each requirement
+keeps the majority answer (vote.py); each sample has its own schema retry, and a sample that fails
+fails the evaluation as one answer would (samples already received are kept only in raw_response).
 Requirements matched by code (eligibility) never reach the model; with nothing for the model
 to match (no fit requirements or an empty profile) no call is made at all.
 """
@@ -23,7 +26,7 @@ from typing import Awaitable, Callable
 
 from jobforge_agent import logs
 from jobforge_agent.analysis.worker import HealthGate
-from jobforge_agent.evaluation import facts, match, store, validate
+from jobforge_agent.evaluation import facts, match, store, validate, vote
 from jobforge_agent.evaluation.assess import load_rules
 from jobforge_agent.evaluation.versions import VERDICT_RULE_VERSION
 from jobforge_agent.inference.client import InferenceClient, InferenceError, ModelConfig, load_config
@@ -85,7 +88,8 @@ class EvaluationWorker:
             cfg = load_config(self.conn, config_id)
             if cfg is None or not await self.gate.available(cfg):
                 continue
-            c = store.claim(self.conn, cfg.id, self.now_ms(), lease_ms=int(cfg.timeout_s * 2 * 1000) + 60_000)
+            # Up to two attempts per sample (vote.samples), each up to the config's timeout.
+            c = store.claim(self.conn, cfg.id, self.now_ms(), lease_ms=int(cfg.timeout_s * 2 * vote.samples(cfg) * 1000) + 60_000)
             if c is None:
                 continue
             return await self.process(c, cfg)
@@ -109,18 +113,21 @@ class EvaluationWorker:
                 skipped = {r.id: "no_profile_items_model_not_called" for r in by_model}
             elif by_model:
                 msgs, labels, fmt = prep.msgs, prep.labels, prep.fmt
-                out = None
+                n = vote.samples(cfg)
+                outs: list = []
                 stored = store.stored_answer(self.conn, prep.sha, cfg.id) if prep.sha else None
                 if stored is not None:
                     try:
-                        out = match.parse(stored["content"])
+                        if len(stored["contents"]) != n:  # the hash includes the count, so only if that rule moved
+                            raise match.InvalidOutput(f"{len(stored['contents'])} stored samples, {n} needed")
+                        outs = [match.parse(x) for x in stored["contents"]]
                         raw.update(reused_from=stored["from_evaluation_id"],
-                                   reused={k: stored[k] for k in ("content", "model", "usage")})
+                                   reused={k: stored[k] for k in ("contents", "model", "usage")})
                     except match.InvalidOutput as exc:
                         # Only if match.parse got stricter than when the answer was stored. Say so, then
                         # ask the model as usual, but through the health gate: a reuse claim skipped it,
                         # and a down server answered "deferred", which retried at once in a tight loop.
-                        out = None
+                        outs = []
                         self.log.error("stored_answer_unreadable", evaluation_id=c.evaluation_id,
                                        from_evaluation_id=stored["from_evaluation_id"], error=str(exc)[:300])
                         if not await self.gate.available(cfg):
@@ -128,36 +135,37 @@ class EvaluationWorker:
                                           error="deferred: stored answer unreadable and the model is not available",
                                           now=self.now_ms())
                             return None  # nothing ran: the worker loop waits instead of claiming it again at once
-                for attempt in (1, 2) if out is None else ():  # one retry on schema-invalid output
-                    if self.before_call is not None:
-                        await self.before_call()
-                    self.calls += 1
-                    result = await self.client.chat(cfg, msgs, fmt)
-                    self.gate.call_ok(cfg)
-                    attempts.append({"content": result.content, "finish_reason": result.finish_reason,
-                                     "usage": result.usage, "seconds": result.seconds, "model": result.model_reported})
-                    if result.finish_reason == "length":
-                        return self._fail(c, "budget_exhausted", f"finish_reason=length at max_tokens={cfg.max_tokens}", attempts)
-                    try:
-                        out = match.parse(result.content)
-                        break
-                    except match.InvalidOutput as exc:
-                        attempts[-1]["error"] = str(exc)
-                if out is None:
-                    return self._fail(c, "invalid_output", attempts[-1]["error"], attempts)
-                unknown_labels, duplicates = [], 0
-                for m in out.matches:
-                    rid = labels.get(m.requirement)
-                    if rid is None:
-                        unknown_labels.append(m.requirement)
-                    elif rid in model_matches:
-                        duplicates += 1  # first answer per requirement stands
-                    else:
-                        model_matches[rid] = m
-                for r in by_model:
-                    model_matches.setdefault(r.id, None)  # omitted by the model -> unknown (flag model_omitted)
-                claims = out.inferred_claims
-                raw.update(labels=labels, unknown_requirement_labels=unknown_labels, duplicate_matches=duplicates)
+                sample_attempts: list[int] = []
+                while len(outs) < n:  # each sample (a reused answer has them all): one retry on schema-invalid output
+                    out = None
+                    for attempt in (1, 2):
+                        if self.before_call is not None:
+                            await self.before_call()
+                        self.calls += 1
+                        result = await self.client.chat(cfg, msgs, fmt)
+                        self.gate.call_ok(cfg)
+                        attempts.append({"content": result.content, "finish_reason": result.finish_reason,
+                                         "usage": result.usage, "seconds": result.seconds, "model": result.model_reported})
+                        if result.finish_reason == "length":
+                            return self._fail(c, "budget_exhausted", f"finish_reason=length at max_tokens={cfg.max_tokens}", attempts)
+                        try:
+                            out = match.parse(result.content)
+                            break
+                        except match.InvalidOutput as exc:
+                            attempts[-1]["error"] = str(exc)
+                    if out is None:
+                        return self._fail(c, "invalid_output", attempts[-1]["error"], attempts)
+                    outs.append(out)
+                    sample_attempts.append(len(attempts) - 1)
+                found = [vote.per_requirement(o, labels) for o in outs]
+                model_matches, votes = vote.combine(by_model, [f[0] for f in found], labels,
+                                                    vote.e4_judge(snap, rules, self.now_ms()))
+                claims = outs[0].inferred_claims  # the first sample's, as with one answer: the inbox is not tripled
+                raw.update(labels=labels, unknown_requirement_labels=found[0][1], duplicate_matches=found[0][2])
+                if n > 1:
+                    raw.update(samples=n, votes=votes)
+                if sample_attempts:
+                    raw.update(sample_attempts=sample_attempts)
             model_reported = attempts[-1]["model"] if attempts else (raw.get("reused") or {}).get("model")
             counts = store.persist_done(self.conn, c, reqs, fact_matches, model_matches, skipped, claims, raw,
                                         model_reported, self.now_ms(), prep.sha)

@@ -723,3 +723,18 @@ Five steps from Kevin's UX review and mockup (SPEC change log, "UX redesign step
 - **"A fix waiting for your approval"** on Needs your input (`Answer.tsx`, `Misread`): addressed to Kevin about an
   evaluation change; a shared user can't act on it. Reword to say what happens ("JobForge can't use this answer for
   this job yet") when the wording is next touched; left out of the README screenshots meanwhile.
+
+## Matching vote: parked edges (2026-11-08, v0.3.29, `evaluation/vote.py`, E3 `m2-v4`)
+A cloud matching answer is now a vote over three samples of the same request. Left out of this step:
+- **Samples are asked one after another,** so a cloud evaluation takes about three times as long. Running them at once
+  would break "one model call at a time" in the worker (it shares the health gate with posting reading). Trigger: a
+  profile change whose re-evaluation takes too long to wait for.
+- **Samples received before a deferral are dropped:** if the second or third call is `unavailable` or `capped`, the
+  evaluation goes back to pending and the earlier samples are not kept for the retry (they cost plan usage).
+  Trigger: `evaluation_deferred` lines after `model_calls` were spent, or the plan cap reached during a re-evaluation.
+- **Three times the ChatGPT plan usage** for matching (posting reading and resume suggestions are unchanged). Trigger:
+  `inference_capped` on the matching step, or the Status page's usage line.
+- **Inferred claims come from the first sample only,** so the inbox gets no more guesses than with one answer; a
+  guess only the second or third sample made is not offered. Trigger: a request for more profile guesses.
+- **No-majority requirements are stored as plain "unknown":** the votes are in `raw_response.votes`, but the job
+  page does not say the answers disagreed. Trigger: a question about why a requirement is unknown.

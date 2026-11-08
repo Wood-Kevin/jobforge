@@ -181,3 +181,8 @@ def parse(content: str) -> _Output:
 
 def item_id(label: str) -> int:
     return int(_ITEM.match(label).group(1))
+
+
+def unknown(label: str) -> _Match:
+    """An "unknown" answer with nothing cited (vote.combine: the samples had no majority)."""
+    return _Match(requirement=label, match_type="unknown", cited_items=[], bridge=None, transfer_limits=None, gap_detail=None)

@@ -1845,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "jobforge"
-version = "0.3.28"
+version = "0.3.29"
 dependencies = [
  "serde",
  "serde_json",

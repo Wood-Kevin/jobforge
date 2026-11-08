@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 
 from jobforge_agent.analysis.segment import norm
 from jobforge_agent.evaluation import assess, facts, snapshot, validate
-from jobforge_agent.evaluation import match
+from jobforge_agent.evaluation import match, vote
 from jobforge_agent.evaluation.match import MAX_INFERRED_CLAIMS
 from jobforge_agent.inference import steps
 from jobforge_agent.inference.client import ModelConfig, load_config, request_body
@@ -303,7 +303,11 @@ def prepare(conn: sqlite3.Connection, analysis_id: int, snapshot_id: int, title:
         p.msgs, p.labels = match.messages(title, by_model, experience, cfg.structured_output_mode)
         p.fmt = match.response_format(cfg.structured_output_mode)
         body = request_body(cfg, p.msgs, p.fmt)
-        p.sha = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        # A voted answer (vote.py) is several samples of this body: the count is part of what was asked,
+        # so a single stored answer is never reused as a vote. One sample hashes the body alone, as before.
+        n = vote.samples(cfg)
+        key = body if n == 1 else {"body": body, "samples": n}
+        p.sha = hashlib.sha256(json.dumps(key, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return p
 
 
@@ -315,12 +319,21 @@ def stored_answer(conn: sqlite3.Connection, sha: str, model_config_id: int) -> d
     if row is None or not row[1]:
         return None
     raw = json.loads(row[1])
-    ans = raw.get("reused") or next((a for a in reversed(raw.get("attempts") or [])
-                                     if a.get("finish_reason") == "stop" and "error" not in a), None)
-    if not ans:
+    if raw.get("reused"):
+        r = raw["reused"]
+        # Before the vote (m2-v3) a reused answer was one {content, usage}.
+        contents = r["contents"] if "contents" in r else [r["content"]]
+        return {"from_evaluation_id": raw.get("reused_from", row[0]), "contents": contents, "model": r.get("model"), "usage": r.get("usage")}
+    attempts = raw.get("attempts") or []
+    if "sample_attempts" in raw:  # the voted samples, in order (worker.process)
+        used = [attempts[i] for i in raw["sample_attempts"]]
+    else:
+        last = next((a for a in reversed(attempts) if a.get("finish_reason") == "stop" and "error" not in a), None)
+        used = [last] if last else []
+    if not used:
         return None
-    return {"from_evaluation_id": raw.get("reused_from", row[0]), "content": ans["content"], "model": ans.get("model"),
-            "usage": ans.get("usage")}
+    return {"from_evaluation_id": row[0], "contents": [a["content"] for a in used], "model": used[-1].get("model"),
+            "usage": [a.get("usage") for a in used]}
 
 
 def claim_reusable(conn: sqlite3.Connection, now: int, lease_ms: int) -> Claim | None:

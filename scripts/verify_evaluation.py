@@ -67,6 +67,19 @@ if secs:
           f"seconds median {s[len(s) // 2]} max {s[-1]}; "
           f"prompt tokens median {p[len(p) // 2]} max {p[-1]}")
 
+section("Majority vote (m2-v4, evaluation/vote.py): done evaluations by samples, and how the samples agreed per requirement")
+by_n, agreement = Counter(), Counter()
+for r in q("SELECT match_prompt_version, raw_response FROM evaluations WHERE status = 'done'"):
+    raw = json.loads(r[1])
+    n = raw.get("samples", 1)
+    by_n[(r[0], n, "reused" if "reused_from" in raw else "asked")] += 1
+    for types in (raw.get("votes") or {}).values():
+        top = Counter(types).most_common(1)[0][1]
+        agreement["all agree" if top == len(types) else "majority" if top * 2 > len(types) else "no majority (kept as unknown)"] += 1
+for (v, n, how), k in sorted(by_n.items()):
+    print(f"  {v} samples={n} {how}: {k}")
+print("  requirements in voted evaluations:", dict(agreement))
+
 section("Recommendation distribution (latest evaluation per open job, active profile, active rule version)")
 # A new rule version adds rows beside the old ones on the same evaluations (recompute keeps both), so count only
 # the version the running agent last wrote, which is the installed app's VERDICT_RULE_VERSION.
