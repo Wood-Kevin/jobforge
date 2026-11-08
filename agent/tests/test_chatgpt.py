@@ -15,6 +15,7 @@ import pytest
 
 from conftest import NOW
 from jobforge_agent.analysis.worker import CAPPED_BACKOFF_S, AnalysisWorker
+from jobforge_agent.evaluation import vote
 from jobforge_agent.evaluation import store as ev_store
 from jobforge_agent.evaluation.match import response_format as match_format
 from jobforge_agent.evaluation.worker import EvaluationWorker
@@ -23,7 +24,7 @@ from jobforge_agent.inference import chatgpt_auth, configs, steps
 from jobforge_agent.inference.chatgpt_auth import ISSUER, SCOPES, ChatGPTAuth
 from jobforge_agent.inference.client import InferenceClient, InferenceError, ModelConfig, load_config, request_body
 from test_analysis import FakeServer, _run_with_fake, logged
-from test_evaluation import E1, e3, env, evals, profile_basic  # noqa: F401 (env is a fixture)
+from test_evaluation import E1, e3, env, evals, matches, profile_basic  # noqa: F401 (env is a fixture)
 from test_ipc import AUTH
 
 CLOUD = ModelConfig(9, "luna", "https://api.openai.com/v1", "gpt-5.6-luna", {"max_tokens": 16000, "timeout_s": 300},
@@ -363,7 +364,8 @@ def test_cap_moves_matching_to_the_fallback_then_back_to_the_cloud(env, tmp_path
     local = env.ids["model"]
     cloud_id = _cloud_config(env.db)
     env.db.execute("UPDATE settings SET value = ? WHERE key = 'model.e3'", (str(cloud_id),))
-    cloud = FakeCloud(("capped", None), ("ok", e3()), local=FakeServer(("ok", E1), ("ok", e3())))
+    # A cloud evaluation is vote.CLOUD_SAMPLES answers (m2-v4); this PC's config answers once.
+    cloud = FakeCloud(("capped", None), *[("ok", e3())] * vote.CLOUD_SAMPLES, local=FakeServer(("ok", E1), ("ok", e3())))
     a, e = _workers(env, tmp_path, cloud)
     assert asyncio.run(a.run_once()) == "done"  # posting reading stays on this PC (model.e1)
 
@@ -392,7 +394,7 @@ def test_cap_moves_matching_to_the_fallback_then_back_to_the_cloud(env, tmp_path
     rec = ev_store.job_recommendation(env.ev, env.ids["job"])
     assert rec["evaluation"]["model_config_id"] == cloud_id and rec["current"] is True
     assert rec["judged_by"] == {"name": "GPT-5.6 Luna (ChatGPT)", "provider_kind": "chatgpt", "fallback": False}
-    assert cloud.cloud_calls == 2 and steps.OUT == {}
+    assert cloud.cloud_calls == 1 + vote.CLOUD_SAMPLES and steps.OUT == {}
 
     # 5. A later outage keeps the cloud's verdict: the job is not judged again on this PC meanwhile.
     e.gate.mark_down(load_config(env.ev, cloud_id), "ConnectError")
@@ -401,9 +403,9 @@ def test_cap_moves_matching_to_the_fallback_then_back_to_the_cloud(env, tmp_path
     out = logged(caplog, capsys)
     assert out.index("inference_capped") < out.index("model_fallback") < out.index("model_cloud_retry")
 
-    # Usage: one cloud call made a verdict (the capped one stored no answer), one local E1 and one local E3.
+    # Usage: the cloud verdict took vote.CLOUD_SAMPLES calls (the capped one stored no answer), one local E1 and one local E3.
     usage = {(r["step"], r["model_config_id"]): r["calls"] for r in configs.usage(env.ev, 0)}
-    assert usage == {("e1", local): 1, ("e3", local): 1, ("e3", cloud_id): 1}
+    assert usage == {("e1", local): 1, ("e3", local): 1, ("e3", cloud_id): vote.CLOUD_SAMPLES}
 
 
 def test_signed_out_cloud_hands_waiting_postings_to_the_fallback(env, tmp_path):
@@ -466,3 +468,43 @@ def test_use_model_creates_tests_and_turns_on_a_chatgpt_config(paths):
         r = await client.post("/v1/chatgpt/use-model", headers=AUTH, json={"slug": "internal"})
         assert r.status_code == 404  # hidden models are not offered
     _run_with_fake(paths, cloud, check)
+
+
+def test_cloud_matching_votes_over_three_samples_and_reuses_all_three(env, tmp_path):
+    """m2-v4 (vote.py): the same request is asked three times; each requirement keeps the type most samples
+    have after E4, from the first sample that has it. A reuse takes all three; one answer is never a vote."""
+    role, skill, _ = profile_basic(env)
+    cloud_id = _cloud_config(env.db)
+    env.db.execute("UPDATE settings SET value = ? WHERE key = 'model.e3'", (str(cloud_id),))
+    samples = [e3(("R2", "direct", [f"P{skill}"], None, None), ("R3", "gap", [], None, "no ticketing shown")),
+               e3(("R2", "direct", [], None, None), ("R3", "transferable", [f"P{role}"], "NOC tickets", None)),
+               e3(("R2", "unknown", [], None, None), ("R3", "transferable", [f"P{role}"], "another bridge", None))]
+    cloud = FakeCloud(*[("ok", s) for s in samples], local=FakeServer(("ok", E1)))
+    a, e = _workers(env, tmp_path, cloud)
+    assert asyncio.run(a.run_once()) == "done"
+    assert asyncio.run(e.run_once()) == "done" and cloud.cloud_calls == 3
+    (ev,) = evals(env.db)
+    raw = json.loads(ev["raw_response"])
+    assert raw["samples"] == 3 and raw["sample_attempts"] == [0, 1, 2]
+    # R2: the second "direct" cites nothing, which E4 makes unknown, so unknown wins 2-1 (not "direct" 2-1).
+    assert raw["votes"]["R2"] == ["direct", "unknown", "unknown"] and raw["votes"]["R3"] == ["gap", "transferable", "transferable"]
+    m = matches(env.db, ev["id"])
+    mon, tix = m["Experience with network monitoring tools"], m["Familiarity with ticketing systems"]
+    assert (mon["match_type"], mon["citations"]) == ("unknown", [])
+    assert (tix["match_type"], tix["bridge"], tix["citations"]) == ("transferable", "NOC tickets", [role])  # first winning sample
+    assert m["3+ years of Linux administration experience"]["match_type"] == "unknown"  # omitted by all three
+
+    # The count is part of the hash: the same body asked once has another key, so it is never reused as a vote.
+    cfg = load_config(env.ev, cloud_id)
+    title = env.db.execute("SELECT title FROM jobs WHERE id = ?", (ev["job_id"],)).fetchone()[0]
+    prep = ev_store.prepare(env.ev, ev["posting_analysis_id"], ev["profile_snapshot_id"], title, cfg)
+    one = ev_store.prepare(env.ev, ev["posting_analysis_id"], ev["profile_snapshot_id"], title,
+                           ModelConfig(**{**cfg.__dict__, "params": {**cfg.params, "match_samples": 1}}))
+    assert prep.sha == ev["request_sha256"] != one.sha
+
+    env.verify(skill)  # new snapshot, identical request: all three samples are reused, no call
+    assert asyncio.run(e.run_once()) == "done" and cloud.cloud_calls == 3
+    second = evals(env.db)[-1]
+    raw2 = json.loads(second["raw_response"])
+    assert raw2["reused_from"] == ev["id"] and len(raw2["reused"]["contents"]) == 3 and raw2["votes"] == raw["votes"]
+    assert matches(env.db, second["id"])["Familiarity with ticketing systems"]["bridge"] == "NOC tickets"

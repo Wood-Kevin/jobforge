@@ -629,7 +629,7 @@ def test_match_prompt_changes_require_a_version_bump():
     from test_verdict import req
     text, _ = match.user_message("T", [req(1, min_years=2)], [Item(5, "role", "NOC", "verified", {}, 1.5, "2024-01", None)])
     digest = hashlib.sha256((match.SYSTEM + json.dumps(match.SCHEMA, sort_keys=True) + text).encode()).hexdigest()[:16]
-    assert (MATCH_PROMPT_VERSION, digest) == ("m2-v3", "869eabb0afec6e56")
+    assert (MATCH_PROMPT_VERSION, digest) == ("m2-v4", "869eabb0afec6e56")
 
 
 def test_parse_rejects_bad_ids_and_kinds():

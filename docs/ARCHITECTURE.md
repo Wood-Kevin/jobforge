@@ -1311,10 +1311,33 @@ compares it to the model's:
   body and cost a model call per job. Measured on a copy (2026-10-29, code only, stored answers): with
   no lines, 54 of 54 verdicts unchanged; answering all 8 experience questions on the page "I don't have
   this", 3 jobs REVIEW -> STRETCH, the page 4 -> 1 job (the one left waits on 4 reading conflicts).
+- **Majority vote** (`vote.py`, E3 `m2-v4`, 2026-11-08; Kevin: "yes, build option 1 and run the before/after"):
+  the same E3 request answers differently from run to run. Measured 2026-11-08 on the live profile, 16 jobs x 5
+  runs on ChatGPT: 6 of 16 jobs gave the same verdict every run, 61 of 213 model requirements changed type.
+  A cloud config (`vote.samples()`: 3; `params.match_samples` overrides, 1 is the old behavior byte for byte)
+  now asks the same request 3 times, one after another, each with its own schema retry. Each answer is judged
+  by E4 first (citations outside the snapshot dropped, years, "I don't have this"), and the requirement keeps
+  the first answer whose type has more than half the votes; with no majority it is unknown with nothing cited
+  (`match.unknown`). An omitted requirement votes unknown. Inferred claims come from the first answer only.
+  `raw_response` keeps `samples`, `votes` and `sample_attempts`; a reuse stores all the answers. Local configs
+  still ask once: 3 calls on the GPU would triple a re-match spike that already runs for hours.
+  Measured (read only, 70 open jobs with a stored answer, 16 of them x 9 answers, the rest x 3): two independent verdicts for the
+  same job agree 74.7% of the time with one answer, 81.8% with a vote of 3 (requirements 83.4% -> 90.7%).
+  Against the verdicts shown, 65 of 70 unchanged; 5 move: three "years" requirements read as gaps 3 of 3
+  (an Enterprise Support Engineer REVIEW -> STRETCH, an IT Service Desk Administrator APPLY -> STRETCH,
+  an IT Operations Engineer STRETCH -> SKIP), a Technical Support Engineer APPLY -> STRETCH (enterprise
+  support experience a gap 3 of 3), and a Cloud Network Engineer SKIP -> STRETCH, where the stored answer's
+  gaps (Cisco years, FedRAMP, IPAM) are unknown in all three new answers. Some jobs stay split (one at 4
+  APPLY / 5 STRETCH over 9 answers): the vote narrows the noise, it does not remove it.
+  Rejected: reasoning effort high (same 16 x 5: 2 of 16 stable, 117 of 213 changed, 3 truncated answers,
+  about 110 s a call); rewording the prompt's "when unsure, answer unknown" (433 of 987 stored answers are
+  unknown), which changes what is asked instead of how steady the answer is, and needs its own measurement.
+  Parked edges: DEFERRED_COMPLEXITY, "Matching vote".
 - **Reuse of a stored answer** (migration 0005, `store.prepare` / `stored_answer` / `claim_reusable`): each evaluation
   records `request_sha256`, the sha256 of the full E3 request body (system prompt, schema, user message, model id,
-  parameters). A pending evaluation whose exact request was already answered by the same config is processed with
-  that answer and no model call (`raw_response.reused_from`), also while inference is down. The E3 prompt carries no
+  parameters; for a voted config the sample count too, so one stored answer is never reused as a vote). A pending
+  evaluation whose exact request was already answered by the same config is processed with that answer (all its
+  samples) and no model call (`raw_response.reused_from`), also while inference is down. The E3 prompt carries no
   item status, eligibility fact or completeness flag, so a verify, a fact edit, a completeness change or an E4/E5
   version bump costs no GPU; editing an item's text, kind, years or dates changes the request and calls the model.
   Rejected: a manual replay command (must be remembered, does not help a verify). Measured on the 44 drill postings:
