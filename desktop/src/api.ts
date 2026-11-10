@@ -43,7 +43,7 @@ export type EvidenceRow = { requirement_id: number; quote: string; class: string
 export type Reason = { rule: number; name: string; detail: string; questions?: { kind: string; type?: string; requirement_id?: number; question: string }[] };
 export type Recommendation = { recommendation: Category; eligibility: string; fit: string; opportunity: string; verdict_rule_version: string;
   eligibility_reasons: { requirement_id: number; quote: string; type: string; status: string; origin: string; outcome: string; basis: string; effect: string; why: string; question?: string }[];
-  fit_counts: Record<string, unknown> & { rule: string }; opportunity_factors: { factor: string; value: string; detail: string }[];
+  fit_counts: Record<string, unknown> & { rule: string }; opportunity_factors: { factor: string; value: string; detail: string; above_level?: boolean }[];
   decisive_reasons: Reason[]; computed_at_ms: number };
 export type Evaluation = { job_id: number; evaluation: { id: number; profile_snapshot_id: number; model_id_reported: string | null; match_prompt_version: string; created_at_ms: number };
   // Which AI judged the job; fallback: the model on this PC, while ChatGPT was unavailable (SPEC D18).

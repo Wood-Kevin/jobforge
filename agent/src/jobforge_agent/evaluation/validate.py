@@ -13,6 +13,8 @@ again without it, so "covered only by an inferred claim" ends as unknown (6.6 la
   the minimum turns a model "direct"/"transferable" into a gap.
 - "I don't have this" (0012): a requirement whose line the person answered that way is a gap whatever
   the model said, evidenced (flag `absence_confirmed`, by "you_said"), like a missing cert on a complete list.
+  m2-v5: a model "gap" that names one of those lines in `said_lacking` (the same thing in other words) is
+  evidenced too (by "you_said_similar"), except on a requirement with a minimum of years, which code counts.
 - Materiality: a gap on a preferred requirement is minor; on a negotiable one it is material
   unless it is a years shortfall within tolerance (verdict rules; v4: 1 year or 25%).
 - basis: verified if a cited item is verified, else self_reported; none without citations.
@@ -24,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from jobforge_agent.evaluation.facts import FactCheck, Req
-from jobforge_agent.evaluation.match import item_id
+from jobforge_agent.evaluation.match import item_id, lacking_line
 from jobforge_agent.evaluation.snapshot import Item, Snapshot, line_key
 
 CERT = re.compile(r"\bcertif\w*|\bccn[ap]\b|\bcissp\b|\bcism\b|\bcisa\b|\bsecurity\s?\+|\bnetwork\s?\+|\bcysa\s?\+?|\bcomptia\b"
@@ -143,6 +145,15 @@ def model_match(req: Req, m, snap: Snapshot, completeness: dict, rules: dict, no
             else:
                 mt = "unknown"
                 flags.append({"flag": "absence_not_evidence", "why": "certification not in profile and cert list not marked complete"})
+
+    if mt == "gap" and m.said_lacking and req.min_years is None:
+        said = [x for x in (lacking_line(n, completeness.get("lacking") or []) for n in dict.fromkeys(m.said_lacking)) if x]
+        if said:
+            # The person said they lack this in other words (m2-v5): their answer is the evidence.
+            flags.append({"flag": "absence_confirmed", "by": "you_said_similar", "lines": said})
+            detail = detail or f"You said you don't have: {said[0]}"
+        else:
+            flags.append({"flag": "said_lacking_unknown_label", "labels": list(m.said_lacking)})
 
     gap_size = None
     # Only the cited items count, so a model that cites one role of several under-counts years; the E3

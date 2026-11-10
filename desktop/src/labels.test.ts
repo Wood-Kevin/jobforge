@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIT_TEXT, evidenceSentence, factorText, fitLabel, fitSegments, fitText, fmtSalary, headline, opportunityLabel, plain, whyLine } from "./labels";
+import { FIT_TEXT, aboveLevelSentence, evidenceSentence, factorText, matchNote, fitLabel, fitSegments, fitText, fmtSalary, headline, opportunityLabel, plain, whyLine } from "./labels";
 
 describe("factorText", () => {
   it("tells a posting that doesn't say apart from a preference you haven't set", () => {
@@ -66,5 +66,25 @@ describe("job row helpers", () => {
     expect(fmtSalary({ min: 40, max: 40, period: "HOUR" })).toBe("$40 an hour");
     expect(fmtSalary({ min: 90000, max: null, period: "YEAR" })).toBe("From $90k a year");
     expect(fmtSalary({ min: null, max: null, period: "YEAR" })).toBe("Pay not listed");
+  });
+});
+
+describe("pay above the person's level (verdict rules v6)", () => {
+  const above = { factor: "pay", value: "neutral", detail: "from 181,000/yr, 1.4x the target 70,000 or more: likely a more senior role", above_level: true };
+  it("says what it means instead of the agent's detail", () => {
+    expect(factorText(above)).toEqual({ label: "Above your level", note: "The pay is well above your target, which usually means a more senior role." });
+  });
+  it("explains a Stretch whose requirements alone would be an Apply, and nothing else", () => {
+    expect(aboveLevelSentence("STRETCH", "COMPETITIVE", [above])).toContain("more senior role");
+    expect(aboveLevelSentence("STRETCH", "STRETCH", [above])).toBe("");
+    expect(aboveLevelSentence("STRETCH", "COMPETITIVE", [{ ...above, above_level: undefined }])).toBe("");
+  });
+});
+
+describe("a gap from an earlier \"I don't have this\" (matching m2-v5)", () => {
+  it("quotes the line the person answered", () => {
+    const m = { match_type: "gap", gap_size: { detail: "no Kubernetes" },
+      flags: [{ flag: "absence_confirmed", by: "you_said_similar", lines: ["Solid knowledge of Docker and Kubernetes"] }] };
+    expect(matchNote(m)).toBe("You said you don't have \"Solid knowledge of Docker and Kubernetes\" on another job.");
   });
 });

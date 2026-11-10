@@ -273,11 +273,14 @@ def _random_case(rng: random.Random):
                                         flags=[{"flag": "eligibility_check", "outcome": outcome}])
     job = {**JOB, "work_mode": rng.choice(["remote", "hybrid", "onsite", "unknown"]),
            "posted_days_ago": rng.choice([None, 1, 20, 90]),
+           # v6: pay under the floor, around the target (80,000), and far above it (above_level)
+           "salary": rng.choice([None, {"min": 40000, "max": 45000, "period": "YEAR"},
+                                 {"min": 85000, "max": 95000, "period": "YEAR"}, {"min": 150000, "max": 190000, "period": "YEAR"}]),
            "remote_eligibility": rng.choice(["US_WIDE", "HOME_OK", "UNKNOWN", "RESTRICTED_EXCLUDES_HOME"])}
     return reqs, matches, job
 
 
-@pytest.mark.parametrize("version", ["v1", "v2", "v3", "v4", "v5"])
+@pytest.mark.parametrize("version", ["v1", "v2", "v3", "v4", "v5", "v6"])
 def test_skip_only_from_positive_evidence(version):
     rng = random.Random(7)
     rules = assess.load_rules(version)
@@ -339,3 +342,67 @@ def test_v4_years_count_only_what_the_model_cites():
     both = validate.model_match(r, _m("direct", cited=("P1", "P2")), SNAP, {}, v4, NOW)
     assert (one.gap_size["years_shown"], one.gap_materiality) == (0.33, "material")
     assert (both.gap_size["years_shown"], both.gap_materiality) == (1.25, "minor")
+
+
+def _apply_case(salary):
+    # No gaps, every requirement direct: STRONG, an APPLY under v5.
+    return build({"negotiable": {"direct": 4}, "job": {"salary": salary}})
+
+
+def test_v6_pay_far_above_the_target_makes_an_apply_a_stretch_never_a_skip():
+    # Kevin, 2026-11-09: Tailscale Infrastructure Engineer, from 181,000/yr, was APPLY with pay "favorable".
+    v5, v6 = assess.load_rules("v5"), assess.load_rules("v6")
+    high = {"min": 150000, "max": 190000, "period": "YEAR"}  # 150,000 >= 1.4 x the 80,000 target
+    reqs, matches, jf, profile = _apply_case(high)
+    assert assess.assess(reqs, matches, jf, profile, v5, NOW).recommendation == "APPLY"
+    a = assess.assess(reqs, matches, jf, profile, v6, NOW)
+    assert (a.recommendation, a.fit) == ("STRETCH", "STRONG")
+    assert a.decisive_reasons[0]["rule"] == 6
+    pay = next(f for f in a.opportunity_factors if f["factor"] == "pay")
+    assert pay["value"] == "neutral" and pay["above_level"] is True  # never unfavorable: it cannot make LOW
+
+
+def test_v6_pay_at_the_target_is_still_favorable_and_an_apply():
+    v6 = assess.load_rules("v6")
+    reqs, matches, jf, profile = _apply_case({"min": 85000, "max": 95000, "period": "YEAR"})
+    a = assess.assess(reqs, matches, jf, profile, v6, NOW)
+    assert a.recommendation == "APPLY"
+    assert next(f for f in a.opportunity_factors if f["factor"] == "pay")["value"] == "favorable"
+
+
+def _said(mt="gap", n=("N1",), detail="no Kubernetes", cited=()):
+    return _m(mt, cited=cited, detail=detail).model_copy(update={"said_lacking": list(n)})
+
+
+SAID = {"lacking": ["Solid knowledge of Docker and Kubernetes, especially for troubleshooting containers"]}
+
+
+def test_m2v5_a_gap_naming_a_said_lacking_line_is_evidenced():
+    # Kevin answered "I don't have this" to the Docker/Kubernetes line on one job; another job's wording differs.
+    r = req(1, quote="Experience operating Kubernetes in production")
+    v = validate.model_match(r, _said(), SNAP, SAID, RULES, NOW)
+    assert (v.match_type, v.basis, v.gap_materiality) == ("gap", "none", "material")
+    assert {"flag": "absence_confirmed", "by": "you_said_similar", "lines": SAID["lacking"]} in v.flags
+    reqs, matches = [r, req(2), req(3), req(4)], {1: v}
+    for k in (2, 3, 4):
+        matches[k] = vmatch(reqs[k - 1], "direct")
+    label, counts = assess.fit(reqs, matches, RULES)
+    assert counts["gap_material"] == 1 and counts["gap_unevidenced"] == 0  # E5 counts it as evidence (D7)
+
+
+def test_m2v5_said_lacking_is_not_evidence_for_years_an_unknown_label_or_a_non_gap():
+    years = validate.model_match(req(1, quote="3+ years with Kubernetes", min_years=3), _said(), SNAP, SAID, RULES, NOW)
+    assert not years.has_flag("absence_confirmed")  # code counts years from the profile
+    stray = validate.model_match(req(1), _said(n=("N9",)), SNAP, SAID, RULES, NOW)
+    assert not stray.has_flag("absence_confirmed") and stray.has_flag("said_lacking_unknown_label")
+    direct = validate.model_match(req(1), _said("direct", cited=("P1",)), SNAP, SAID, RULES, NOW)
+    assert direct.match_type == "direct" and not direct.has_flag("absence_confirmed")
+
+
+def test_m2v5_the_prompt_lists_said_lacking_lines_only_when_there_are_some():
+    items = [Item(5, "role", "NOC", "verified", {}, 1.5, "2024-01", None)]
+    plain, _ = match.user_message("T", [req(1)], items)
+    assert "SAID NOT TO HAVE" not in plain
+    text, _ = match.user_message("T", [req(1)], items, ["  Experience  with SQL ", "Go"])
+    assert text.endswith("SAID NOT TO HAVE:\nN1 Experience with SQL\nN2 Go")
+    assert match.lacking_line("N2", ["a", "b"]) == "b" and match.lacking_line("N3", ["a", "b"]) is None

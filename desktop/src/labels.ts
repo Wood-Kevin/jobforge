@@ -114,7 +114,7 @@ function years(n: unknown): string {
 // Opportunity value UNKNOWN shares its key with eligibility UNKNOWN ("Check eligibility").
 export const opportunityLabel = (v: string | null | undefined) => (v === "UNKNOWN" ? "Not enough info" : undefined);
 
-export type Factor = { factor: string; value: string; detail: string };
+export type Factor = { factor: string; value: string; detail: string; above_level?: boolean };
 const NOT_STATED: Record<string, string> = {
   "no salary in the posting": "The posting doesn't give a salary.",
   "work mode not stated": "The posting doesn't say remote, hybrid or on-site.",
@@ -138,12 +138,21 @@ const TITLE: Record<string, Record<string, string>> = {
     neutral: "The title isn't one of your \"titles you'd especially like\"." },
 };
 
+const ABOVE_LEVEL = "The pay is well above your target, which usually means a more senior role.";
+
+/** v6: why a job whose requirements read as an APPLY is shown as a Stretch (the pay), or "" when it isn't. */
+export function aboveLevelSentence(rec: string, fit: string, factors: Factor[]): string {
+  return rec === "STRETCH" && ["STRONG", "COMPETITIVE"].includes(fit) && factors.some((f) => f.above_level) ? ` ${ABOVE_LEVEL}` : "";
+}
+
 export function factorText(f: Factor): { label: string; note: string } {
   if (f.value === "unknown") {
     if (NOT_STATED[f.detail]) return { label: "Not stated", note: NOT_STATED[f.detail] };
     if (NO_PREFERENCE[f.detail]) return { label: "No preference set", note: NO_PREFERENCE[f.detail] };
     return { label: "Unknown", note: f.detail };
   }
+  // Verdict rules v6: pay far above the target is a sign of a more senior role, not a plus.
+  if (f.factor === "pay" && f.above_level) return { label: "Above your level", note: ABOVE_LEVEL };
   const label = plain(f.value);
   if (f.factor === "location") return { label, note: LOCATION[f.detail.split(":")[0]] ?? f.detail };
   if (f.factor === "work_mode") return { label, note: plain(f.detail === "onsite" ? "On-site" : f.detail) };
@@ -160,6 +169,10 @@ export function matchNote(m: { match_type: string; gap_size: Record<string, unkn
   if (f.has("absence_not_evidence")) return "This certification isn't in your profile (mark your certification list complete if you don't have it).";
   if (f.has("citation_rejected")) return "The AI pointed at something that isn't in your profile; that was ignored.";
   if (f.has("model_omitted")) return "The AI didn't assess this one.";
+  // m2-v5: a gap the AI matched to something you answered "I don't have this" to on another job.
+  const similar = m.flags.find((x) => x.flag === "absence_confirmed" && x.by === "you_said_similar");
+  if (similar && Array.isArray(similar.lines) && similar.lines.length)
+    return `You said you don't have "${String(similar.lines[0])}" on another job.`;
   if (f.has("no_profile_items_model_not_called")) return "Add your experience in Profile to have this assessed.";
   if (typeof g.detail === "string") return g.detail;
   return null;

@@ -300,7 +300,9 @@ def prepare(conn: sqlite3.Connection, analysis_id: int, snapshot_id: int, title:
     p = Prepared(reqs, by_code, by_model, snap)
     experience = snap.experience()
     if by_model and experience:
-        p.msgs, p.labels = match.messages(title, by_model, experience, cfg.structured_output_mode)
+        # The "I don't have this" lines go with the request (m2-v5), so a new answer is a new request.
+        p.msgs, p.labels = match.messages(title, by_model, experience, cfg.structured_output_mode,
+                                          snap.completeness.get("lacking") or [])
         p.fmt = match.response_format(cfg.structured_output_mode)
         body = request_body(cfg, p.msgs, p.fmt)
         # A voted answer (vote.py) is several samples of this body: the count is part of what was asked,
