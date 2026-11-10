@@ -1626,6 +1626,14 @@ database (exportable), never in the repo.
   2.5x slower and not more accurate; gpt-oss's did not engage under a JSON
   schema. Every call sets `max_tokens`, and `finish_reason = length` is
   recorded as `failed: budget_exhausted`, never parsed.
+  Matching (E3, 0.3.31, 2026-11-10): an answer cut at the limit, or one naming requirement labels the request
+  never had, gets the same one retry per sample as schema-invalid output, and a job failed that way is queued
+  once more on the next sync (`store._RETRY_ONCE`, the row keeps its attempt count, so a second failure stays).
+  Why: ChatGPT wrote Nash's requirement id as "R1444..." (6 of about 1,360 stored answers since m2-v3); one
+  sample ran to 16,000 tokens and failed the job, which then kept showing its m2-v4 APPLY, and another passed
+  the `^R[0-9]+$` schema with every label wrong. Rejected: a tighter id pattern (`R[0-9]{1,3}`) in the schema,
+  which changes every request body (prompt version bump, about 240 calls) for a 1-in-200 output fault; a
+  higher `max_tokens`, which only lets a runaway run longer. The E1 worker keeps fail-on-length.
 - **Implemented in P1.6** (`inference/`): `GET /v1/model-configs`, `POST
   /v1/model-configs/{id}/test` (lists `/v1/models`, runs E1 + E2 on a fixed synthetic snippet;
   passes only if the model is listed, `finish_reason = stop`, output schema-valid and every

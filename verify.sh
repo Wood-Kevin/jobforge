@@ -303,6 +303,8 @@ if run evaluation; then
           JOIN evaluations e ON e.id = rm.evaluation_id, json_each(rm.validation_flags) f
           WHERE e.id = (SELECT max(id) FROM evaluations WHERE job_id = e.job_id AND status = 'done')
           AND json_extract(f.value, '$.by') = 'you_said' GROUP BY 1, 2"
+  probe "Matching failures from an unusable answer (cut at the output limit or invalid; retried once per sample, then once on the next sync: store._RETRY_ONCE), by version, status and attempts"     sql "SELECT match_prompt_version, status, attempts, substr(last_error, 1, 40), count(*) FROM evaluations
+          WHERE last_error LIKE 'budget_exhausted:%' OR last_error LIKE 'invalid_output:%' GROUP BY 1,2,3,4"
   probe "Gaps the model matched to one of those answers in other words (E3 m2-v5: absence_confirmed by you_said_similar), latest done evaluation per job, by match version"     sql "SELECT e.match_prompt_version, count(*), count(DISTINCT e.job_id) FROM requirement_matches rm
           JOIN evaluations e ON e.id = rm.evaluation_id, json_each(rm.validation_flags) f
           WHERE e.id = (SELECT max(id) FROM evaluations WHERE job_id = e.job_id AND status = 'done')

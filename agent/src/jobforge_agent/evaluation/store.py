@@ -58,6 +58,12 @@ _TEXT_KEPT = (
     "AND (EXISTS (SELECT 1 FROM posting_texts pt WHERE pt.raw_posting_id = j.current_raw_posting_id) "
     "     OR (SELECT rp.description_text IS NOT NULL FROM raw_postings rp WHERE rp.id = j.current_raw_posting_id)) ")
 
+# A failed evaluation whose answer was unusable (a runaway answer cut at the output limit, or invalid output)
+# is asked once more on the next sync: the model's output varies between calls, and the job otherwise keeps
+# showing its previous verdict until the profile changes (2026-11-10, Nash). persist_failed counts the failure,
+# so a second one stays failed. Outages and timeouts have their own attempts (release) and are not revived.
+_RETRY_ONCE = ("e.status = 'failed' AND e.attempts < 2 "
+               "AND (e.last_error LIKE 'budget_exhausted:%' OR e.last_error LIKE 'invalid_output:%')")
 _CANDIDATES = (
     "SELECT pa.id, pa.job_id, EXISTS (SELECT 1 FROM filter_overrides fo WHERE fo.job_id = pa.job_id) "
     "FROM posting_analyses pa JOIN jobs j ON j.id = pa.job_id "
@@ -74,7 +80,7 @@ _CANDIDATES = (
     # Parameters: snapshot id, active config, own config, prompt version.
     "AND NOT EXISTS (SELECT 1 FROM evaluations e WHERE e.posting_analysis_id = pa.id AND e.profile_snapshot_id = ? "
     "                AND (e.model_config_id = ? OR (e.model_config_id = ? AND e.status = 'done')) "
-    "                AND e.match_prompt_version = ? AND e.status <> 'superseded') "
+    "                AND e.match_prompt_version = ? AND e.status <> 'superseded' AND NOT (" + _RETRY_ONCE + ")) "
     "ORDER BY pa.id")
 # Pending work that can no longer produce a current recommendation: the job closed, its posting has
 # a newer version (whose analysis queues its own evaluation when done), or it evaluates a profile
@@ -162,6 +168,15 @@ def sync(conn: sqlite3.Connection, now: int) -> SyncResult:
             for analysis_id, job_id, override in candidates:
                 out.superseded += conn.execute(
                     "UPDATE evaluations SET status = 'superseded' WHERE job_id = ? AND status = 'pending'", (job_id,)).rowcount
+                # A failed row of the same tuple that may be asked once more (_RETRY_ONCE) is queued again,
+                # keeping its attempt count.
+                retried = conn.execute(
+                    "UPDATE evaluations AS e SET status = 'pending', last_error = NULL, lease_until_ms = NULL "
+                    "WHERE posting_analysis_id = ? AND profile_snapshot_id = ? AND model_config_id = ? AND match_prompt_version = ? "
+                    "AND " + _RETRY_ONCE, (analysis_id, sid, config_id, MATCH_PROMPT_VERSION)).rowcount
+                if retried:
+                    out.queued += 1
+                    continue
                 # The same (analysis, snapshot, config, prompt) superseded earlier is queued again
                 # (the unique key allows one row per tuple; a superseded row holds no results).
                 revived = conn.execute(
