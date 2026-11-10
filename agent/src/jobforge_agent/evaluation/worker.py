@@ -8,8 +8,9 @@ model call at a time and one place that knows whether the server is up. Each loo
    before analyses so a job that is half way through the pipeline reaches a recommendation first.
 
 Attempt accounting matches analysis (worker.py there): unavailable -> back to pending, no attempt;
-timeout / HTTP error -> one attempt, failed after 3; length -> failed budget_exhausted;
-context overflow -> failed; schema-invalid twice -> failed invalid_output; a bug in E4-E6 or
+timeout / HTTP error -> one attempt, failed after 3; context overflow -> failed; an unusable answer
+(schema-invalid, cut at the output limit, or naming requirements the request never had) gets one retry,
+then failed invalid_output / budget_exhausted, and the next sync asks once more (store._RETRY_ONCE); a bug in E4-E6 or
 persist -> failed internal_error, the loop goes on.
 A cloud config asks the same request vote.samples() times, one after another, and each requirement
 keeps the majority answer (vote.py); each sample has its own schema retry, and a sample that fails
@@ -146,15 +147,24 @@ class EvaluationWorker:
                         self.gate.call_ok(cfg)
                         attempts.append({"content": result.content, "finish_reason": result.finish_reason,
                                          "usage": result.usage, "seconds": result.seconds, "model": result.model_reported})
+                        # A runaway answer (2026-11-10, Nash: "R1444..." repeated until the output limit) and an
+                        # answer naming requirements the request never had get the same one retry as invalid output:
+                        # the request is the same, and the next sample usually answers normally.
                         if result.finish_reason == "length":
-                            return self._fail(c, "budget_exhausted", f"finish_reason=length at max_tokens={cfg.max_tokens}", attempts)
+                            attempts[-1]["error"] = f"finish_reason=length at max_tokens={cfg.max_tokens}"
+                            continue
                         try:
                             out = match.parse(result.content)
+                            stray = vote.per_requirement(out, labels)[1]
+                            if stray:
+                                raise match.InvalidOutput(f"requirement labels the request never had: {stray[0][:20]!r}")
                             break
                         except match.InvalidOutput as exc:
+                            out = None
                             attempts[-1]["error"] = str(exc)
                     if out is None:
-                        return self._fail(c, "invalid_output", attempts[-1]["error"], attempts)
+                        kind = "budget_exhausted" if attempts[-1]["finish_reason"] == "length" else "invalid_output"
+                        return self._fail(c, kind, attempts[-1]["error"], attempts)
                     outs.append(out)
                     sample_attempts.append(len(attempts) - 1)
                 found = [vote.per_requirement(o, labels) for o in outs]

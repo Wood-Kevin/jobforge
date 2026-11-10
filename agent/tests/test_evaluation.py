@@ -544,9 +544,52 @@ def test_invalid_output_twice_fails_with_raw_response_kept(env):
 
 
 def test_budget_exhausted_is_never_parsed(env):
+    """A runaway answer gets one retry (2026-11-10, Nash); two in a row fail budget_exhausted, never parsed."""
     profile_basic(env)
-    _, e = env.analyze(FakeServer(("ok", E1), ("length", None)))
+    _, e = env.analyze(FakeServer(("ok", E1), ("length", None), ("length", None)))
     assert asyncio.run(e.run_once()) == "failed:budget_exhausted"
+    (ev,) = evals(env.db)
+    assert [a["finish_reason"] for a in json.loads(ev["raw_response"])["attempts"]] == ["length", "length"]
+
+
+@pytest.mark.parametrize("bad", ["runaway", "stray_label"])
+def test_an_unusable_answer_is_asked_again_and_the_next_one_stands(env, bad):
+    # Nash, 2026-11-10: ChatGPT wrote "R1444..." as a requirement id; one sample ran to the output limit,
+    # another finished and passed the schema with every label wrong.
+    role, skill, _ = profile_basic(env)
+    good = e3(("R1", "direct", [f"P{role}"], None, None), ("R2", "direct", [f"P{skill}"], None, None))
+    first = ("length", None) if bad == "runaway" else ("ok", e3(("R1444444444", "direct", [f"P{role}"], None, None)))
+    server = FakeServer(("ok", E1), first, ("ok", good))
+    _, e = env.analyze(server)
+    assert asyncio.run(e.run_once()) == "done" and server.chat_calls == 3
+    (ev,) = evals(env.db)
+    got = matches(env.db, ev["id"])
+    assert got["3+ years of Linux administration experience"]["match_type"] == "gap"  # from the good answer (years short)
+    assert got["Experience with network monitoring tools"]["match_type"] == "direct"
+    assert "error" in json.loads(ev["raw_response"])["attempts"][0]
+
+
+def test_an_unusable_answer_failure_is_asked_once_more_on_the_next_sync(env):
+    role, skill, _ = profile_basic(env)
+    good = e3(("R1", "direct", [f"P{role}"], None, None), ("R2", "direct", [f"P{skill}"], None, None))
+    server = FakeServer(("ok", E1), ("length", None), ("length", None), ("ok", good))
+    _, e = env.analyze(server)
+    assert asyncio.run(e.run_once()) == "failed:budget_exhausted"
+    assert asyncio.run(e.run_once()) == "done"  # same row, queued again, keeping its attempt count
+    (ev,) = evals(env.db)
+    assert (ev["status"], ev["attempts"]) == ("done", 2)  # the failure and the answer that stood
+
+
+def test_a_second_unusable_answer_failure_stays_failed(env):
+    profile_basic(env)
+    server = FakeServer(("ok", E1), *[("length", None)] * 4)
+    _, e = env.analyze(server)
+    assert asyncio.run(e.run_once()) == "failed:budget_exhausted"
+    assert asyncio.run(e.run_once()) == "failed:budget_exhausted"
+    calls = server.chat_calls
+    asyncio.run(e.run_once())
+    (ev,) = evals(env.db)
+    assert (ev["status"], ev["attempts"], server.chat_calls) == ("failed", 2, calls)
 
 
 def test_empty_profile_makes_no_model_call_and_asks_questions(env):
