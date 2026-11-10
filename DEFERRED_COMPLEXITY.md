@@ -444,7 +444,19 @@ Not an open-ended deferral: this is the next change to E3-E6, waiting only on tw
   of absences applied in E4 (a new migration): accurate when filled in (Gemma 12 -> 21 of 25, in-sample), but Kevin:
   "things you don't have is not a realistic fix for users" (nobody can list everything they lack). Returned
   2026-10-29 as an answer to a question ("I don't have this", migration 0012), matching the whole posting line
-  only, not short names; the branch stays unmerged.
+  only, not short names; the branch stays unmerged. Since E3 `m2-v5` (2026-11-09) the answered lines also go to
+  the model, which links requirements worded differently; still no fill-in list.
+- **An "I don't have this" line that names several things** (E3 `m2-v5`, 2026-11-09). The answer is to the whole
+  line, so the model takes the person as lacking every part: "3-6 years of IT operations..., including time as one
+  of the first IT hires at a high-growth startup" made "Prior experience in a high-growth or startup environment"
+  a gap and Elevenlabs IT Engineer a SKIP; an Okta line "including SSO and SCIM" reached a plain SSO/MFA line.
+  3 of 71 links in the before/after. Accepted for now (Kevin: "go with 1"); the person can undo the answer on such
+  a line. Option not taken: a prompt rule to use only a line's first subject (another ~230 calls to measure; would
+  also drop right links such as SQL inside the Datadog line). Trigger: a SKIP the person reports as wrong that
+  traces to a `you_said_similar` link on a multi-part line.
+- **Re-match cost of an answer** (E3 `m2-v5`). Each "I don't have this" or undo changes every request, about 70
+  open jobs x 3 ChatGPT calls. The ChatGPT Plus plan lapses (cancelled); when capped, matching moves to the Mac
+  fallback (one answer, slower). Trigger: a `capped` result after an answer, or the plan ending.
 - **What:** with roles now carrying their resume lines (r1-v2), both Gemma and gpt-oss still credit some requirements
   the person confirmed they do not meet: deep SQL, operating cloud managed services, sprint planning (Gemma), audit
   evidence preparation (Gemma). On six requirements the person answered, Gemma was right on 2, gpt-oss on 4, with the

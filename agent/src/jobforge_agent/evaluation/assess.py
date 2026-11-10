@@ -281,15 +281,23 @@ def opportunity(job: JobFacts, profile_rules: dict, rules: dict, now_ms: int) ->
     else:
         top = s.annual_max()
         low = s.min * ANNUAL_MULTIPLIER[s.period] if s.min is not None else top
+        above = o.get("pay_above_level_multiple")
         if top is not None and floor and top < floor:
             v, d = "unfavorable", f"top {top:,.0f}/yr under the floor {floor:,.0f}"
+        elif above and target and low is not None and low >= target * above:
+            # v6: pay this far above the target usually means a more senior role. Neutral, never unfavorable,
+            # so it cannot make opportunity LOW; recommend() turns an APPLY with it into a STRETCH.
+            factors.append({"factor": "pay", "value": "neutral", "above_level": True,
+                            "detail": f"from {low:,.0f}/yr, {above:g}x the target {target:,.0f} or more: likely a more senior role"})
+            v = None
         elif target and low is not None and low >= target:
             v, d = "favorable", f"from {low:,.0f}/yr, at or above the target {target:,.0f}"
         elif target:
             v, d = "neutral", f"range reaches {top:,.0f}/yr; target {target:,.0f}" if top else "no upper bound"
         else:
             v, d = "neutral", "at or above the floor; no pay target set"
-        factors.append({"factor": "pay", "value": v, "detail": d})
+        if v is not None:
+            factors.append({"factor": "pay", "value": v, "detail": d})
 
     mode = job.outcome.work_mode
     modes = prefs.get("work_modes") or {}
@@ -367,6 +375,10 @@ def recommend(elig: str, elig_reasons: list[dict], fit_label: str, fit_counts: d
             why.append(f"fit insufficient ({fit_counts['rule']})")
         return "REVIEW", [{"rule": 3, "name": "review", "detail": "; ".join(why),
                            "questions": _questions(elig_reasons, fit_counts, fit_label)}]
+    above = next((f for f in opp_factors if f.get("above_level")), None)
+    if fit_label in ("STRONG", "COMPETITIVE") and above:
+        # v6: a fit that reads as an APPLY on a job paying far above the target is a STRETCH, never a SKIP.
+        return "STRETCH", [{"rule": 6, "name": "stretch", "detail": f"fit {fit_label}, but pay {above['detail']}"}]
     if fit_label in ("STRONG", "COMPETITIVE"):
         detail = f"fit {fit_label}"
         if fit_counts["self_reported_covering"]:

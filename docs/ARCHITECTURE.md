@@ -1303,12 +1303,32 @@ compares it to the model's:
   needs your input if I don't have the skill"): a requirement whose line is in `lacking` (same words,
   ignoring case, spacing and end punctuation: `snapshot.line_key`) is a gap whatever the model said,
   direct included, flag `absence_confirmed` by `you_said`, so it counts as evidenced (6.5). The lines
-  join the snapshot digest only when there are some (a profile without any keeps its snapshot) and are
-  never sent to the model, so an answer re-runs E4-E6 on the stored answer with no model call.
+  join the snapshot digest only when there are some (a profile without any keeps its snapshot). Until
+  `m2-v5` they were never sent to the model, so an answer re-ran E4-E6 on the stored answer with no model call.
+  **`m2-v5` (2026-11-09; Kevin: "send C without the fill in list"):** the lines go with the E3 request as a
+  `SAID NOT TO HAVE:` list (N1..), only when there are some. The model may answer "gap" on a requirement that
+  asks for the same skill, tool or practice in other words, naming the line in `said_lacking`; E4 counts that
+  gap as evidenced (`absence_confirmed` by `you_said_similar`, with the line), except on a requirement with a
+  minimum of years, which code counts from the profile, and ignores an N label the request never had
+  (`said_lacking_unknown_label`). A profile item that shows the experience wins (prompt). The prompt allows an N
+  line only for the same specific technology, tool, language, platform or practice (a different one in the same
+  area, or a broader area than the one product the line names, is not the same), never for soft skills, judgment,
+  a work environment or company stage, or a willingness to learn; a first wording without that list linked
+  "willingness to learn web technologies" and two "judgment" lines. The exact line is still
+  a gap by code alone. Why: the same line almost never appears twice, so 20 answers had moved almost nothing
+  (Tailscale's "Experience with distributed systems" stayed unknown). Cost: an answer is a new request, so each
+  "I don't have this" re-matches every open job (about 70 jobs x 3 calls on ChatGPT); superseded pending work
+  is not asked. Rejected: the fill-in list of things you don't have (still not realistic, 2026-10-25) and code
+  matching answers by shared words (no way to tell "Kubernetes" in two lines means the same experience).
   Rejected: a list of short names ("SQL") matched in any line, the parked `absences` branch, because a
   short name reaches lines the person never saw (Kevin, 2026-10-25: "things you don't have is not a
   realistic fix for users"); and taking the line out of the E3 request, which would change the request
-  body and cost a model call per job. Measured on a copy (2026-10-29, code only, stored answers): with
+  body and cost a model call per job. Measured (2026-11-09, read only, live profile with 20 answers, 77 jobs x 3
+  ChatGPT answers, rules v6): 71 requirements become gaps through a line in other words (SQL, Python, REST APIs,
+  Kubernetes, Okta/SCIM, MDM, TypeScript); against A alone APPLY 7 -> 5, SKIP 7 -> 16 (each SKIP has 3 or more
+  material gaps, 8 of 9 on the person's own answers). Known misreading, accepted (Kevin, "go with 1"): a line
+  that names several things is taken as lacking each of them (Elevenlabs SKIP: "high-growth startup" from a
+  3-6 years line), DEFERRED_COMPLEXITY. Earlier, on a copy (2026-10-29, code only, stored answers): with
   no lines, 54 of 54 verdicts unchanged; answering all 8 experience questions on the page "I don't have
   this", 3 jobs REVIEW -> STRETCH, the page 4 -> 1 job (the one left waits on 4 reading conflicts).
 - **Majority vote** (`vote.py`, E3 `m2-v4`, 2026-11-08; Kevin: "yes, build option 1 and run the before/after"):
@@ -1400,6 +1420,15 @@ upgrade or break ties):
 unknown (pay vs floor and target, work mode, location, seniority, role family,
 age). LOW if 2+ unfavorable; HIGH if 3+ favorable and 0 unfavorable; UNKNOWN
 if 4+ unknown; else MEDIUM. Factor list is stored and shown, not just the label.
+Rules v6 (`opportunity.pay_above_level_multiple: 1.4`, 2026-11-09): a range whose low end is at least 1.4x the
+pay target (70,000 -> 98,000) is not favorable pay but a sign of a more senior role: the pay factor is neutral and
+marked `above_level` ("Above your level" in the window), and recommendation turns a STRONG/COMPETITIVE fit with it
+into a STRETCH (rule 6, never a SKIP; the factor is never unfavorable, so it cannot make LOW). Found on Tailscale
+Infrastructure Engineer (from 181,000/yr), an APPLY with pay "favorable". Before/after on a copy of the real data
+(76 jobs, no model calls): APPLY 10 -> 7 (Tailscale, Prefect 149,000+, a Security Analyst at 110,000+), nothing
+else moved; 22 more jobs pay above level and stay STRETCH/REVIEW/SKIP, lower in the list. Rejected with it: an
+APPLY cap of 20% unknown requirements, which moved 4 more APPLYs, 2 of them (Nash, NetDocuments) on misread posting
+fragments ("4 weeks, Monday - Friday", "iOS/Android") rather than missing skills.
 An unknown factor has two causes, kept apart on screen: the posting does not state it (salary,
 work mode, where it hires, date: "Not stated") or the search has no preference for it ("No
 preference set"). The factor's `detail` carries the cause; `desktop/src/labels.ts` `factorText`
@@ -1413,7 +1442,7 @@ words it, and a test pins those strings to `assess.py`.
 4. Fit STRONG or COMPETITIVE -> APPLY.
 5. Fit STRETCH and opportunity LOW -> SKIP ("stretch, low value: <factors>"), except an `unshown` STRETCH (v4)
    or a `related` one (v5), which are never skipped: SKIP still needs positive evidence, and related experience is
-   not a gap (D7; property test runs v1-v5).
+   not a gap (D7; property test runs v1-v6).
 6. Fit STRETCH -> STRETCH.
 
 Self-reported basis is never hidden: an APPLY carried by self-reported items

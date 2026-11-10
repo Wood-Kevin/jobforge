@@ -5,7 +5,7 @@
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { openUrl } from "../agent";
 import { api, type Category, type EvidenceRow, type JobDetail as Detail } from "../api";
-import { ELIGIBILITY_TEXT, OPPORTUNITY_SHORT, OPPORTUNITY_TEXT, VERDICT_TITLE, evidenceSentence, factorText, fitLabel, fitSegments, fitText, fmtSalary, matchNote, plain } from "../labels";
+import { ELIGIBILITY_TEXT, OPPORTUNITY_SHORT, OPPORTUNITY_TEXT, VERDICT_TITLE, aboveLevelSentence, evidenceSentence, factorText, fitLabel, fitSegments, fitText, fmtSalary, matchNote, plain } from "../labels";
 import { useAccuracyTools } from "../viewPrefs";
 import { sanitizePosting } from "../sanitize";
 import { Answer } from "./Answer";
@@ -93,7 +93,7 @@ function DetailBody({ d, reload }: { d: Detail; reload: () => void }) {
         <section className="card verdict">
           <div className="verdict-head"><RecBadge value={rec.recommendation} large /><h2>{VERDICT_TITLE[rec.recommendation]}</h2></div>
           {!ev!.current && <p className="warn">Based on your profile before your latest edit; an update is {ev!.newer_evaluation_pending ? "on its way" : "not queued yet"}.</p>}
-          <p className="lead">{good ? leadSentence(rec.fit_counts)
+          <p className="lead">{good ? leadSentence(rec.fit_counts) + aboveLevelSentence(rec.recommendation, rec.fit, rec.opportunity_factors)
             : rec.decisive_reasons[0] ? plainReason(rec.recommendation, rec.decisive_reasons[0].detail) : ""}</p>
           {good && <><FitBar counts={rec.fit_counts} large />
             <div className="legend">{fitSegments(rec.fit_counts).map((s) => <span key={s.key}><span className={`swatch seg ${s.key}`} />{s.text}</span>)}</div></>}
