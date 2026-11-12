@@ -47,6 +47,23 @@ def test_job_lists_by_view(env):
         views.list_jobs(env.ev, "everything", None, 50, 0)
 
 
+def test_pay_found_in_the_posting_text_is_shown_when_the_board_has_no_pay_field(env):
+    """Greenhouse has no pay field (Expel, 2026-11-11): the list and the job page show the pay the filter
+    read from the text, the same pay the verdict used. The board's own field wins when there is one."""
+    evaluated(env)
+    job = env.ids["job"]
+    parsed = {"min": 85000.0, "max": 90000.0, "period": "YEAR", "annual_max": 90000.0, "text": "$85,000-$90,000"}
+    env.db.execute("UPDATE filter_results SET reasons = json_set(reasons, '$.salary', json(?)) WHERE job_id = ?",
+                   (json.dumps(parsed), job))
+    shown = {"min": 85000.0, "max": 90000.0, "period": "YEAR"}
+    assert views.list_jobs(env.ev, "recommended", None, 50, 0)["jobs"][0]["salary"] == shown
+    assert views.job_detail(env.ev, job)["salary"] == shown
+    env.db.execute("UPDATE jobs SET salary_min = 70000, salary_max = 80000, salary_period = 'YEAR' WHERE id = ?", (job,))
+    board = {"min": 70000, "max": 80000, "period": "YEAR"}
+    assert views.list_jobs(env.ev, "recommended", None, 50, 0)["jobs"][0]["salary"] == board
+    assert views.job_detail(env.ev, job)["salary"] == board
+
+
 def test_exact_copies_show_as_one_row_and_different_jobs_do_not(env):
     """Company D posted one job under two ids (2026-10-24): one row, the detail links the other. Company T's
     Tier 2 and Tier 3 share an intro but not their text, and a same-title job with other text stays apart."""

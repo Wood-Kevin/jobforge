@@ -457,6 +457,7 @@ Not an open-ended deferral: this is the next change to E3-E6, waiting only on tw
 - **Re-match cost of an answer** (E3 `m2-v5`). Each "I don't have this" or undo changes every request, about 70
   open jobs x 3 ChatGPT calls. The ChatGPT Plus plan lapses (cancelled); when capped, matching moves to the Mac
   fallback (one answer, slower). Trigger: a `capped` result after an answer, or the plan ending.
+  The `m2-v6` bump (0.3.32, 2026-11-11) re-matches every open job once more (about 80 x 3 calls).
 - **What:** with roles now carrying their resume lines (r1-v2), both Gemma and gpt-oss still credit some requirements
   the person confirmed they do not meet: deep SQL, operating cloud managed services, sprint planning (Gemma), audit
   evidence preparation (Gemma). On six requirements the person answered, Gemma was right on 2, gpt-oss on 4, with the

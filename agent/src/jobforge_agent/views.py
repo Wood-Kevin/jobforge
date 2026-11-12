@@ -33,6 +33,17 @@ _COPY_KEY = (f"j.employer_id, lower(trim(j.title)), lower(trim(coalesce(j.locati
 _POSTING_JOIN = f"JOIN raw_postings rp ON rp.id = j.current_raw_posting_id {textpack.JOIN}"
 
 
+def _salary(smin, smax, period, reasons: dict | None) -> dict | None:
+    """The board's own pay field, else the pay the filter read from the posting text (its stored reasons).
+    Greenhouse has no pay field, so its pay is only ever in the text (Expel, 2026-11-11: "$85,000-$90,000
+    USD" in the posting, "Pay not listed" in the list); the verdict's pay factor already used the filter's.
+    Rejected: writing the text's pay into jobs.salary_*, which hold the board's field only (changes.py diffs them)."""
+    if period:
+        return {"min": smin, "max": smax, "period": period}
+    s = (reasons or {}).get("salary")
+    return {"min": s["min"], "max": s["max"], "period": s["period"]} if s and s.get("period") else None
+
+
 def skipped(conn: sqlite3.Connection) -> tuple[set[int], set[int]]:
     """(labeled, hidden): the jobs the user called SKIP (golden label), and those plus their open exact
     copies. A skip hides the whole copy group, or the other copy would take the skipped one's row.
@@ -110,7 +121,7 @@ def list_jobs(conn: sqlite3.Connection, view: str, q: str | None, limit: int, of
                      "first_seen_at_ms": r[6], "filter_verdict": r[7], "filter_primary": reasons.get("primary"),
                      "override": bool(r[9]), "application_status": r[10], "copies": r[11],
                      # Pay and the fit counts let a row say why it is there (UX redesign step 2); display only.
-                     "salary": {"min": r[13], "max": r[14], "period": r[15]} if r[15] else None,
+                     "salary": _salary(r[13], r[14], r[15], reasons),
                      "skipped": "you" if r[0] in labeled else "copy" if r[0] in hidden else None,
                      "recommendation": None if rec is None else {
                          k: rec[k] for k in ("recommendation", "eligibility", "fit", "opportunity", "rank_key", "current",
@@ -199,7 +210,7 @@ def job_detail(conn: sqlite3.Connection, job_id: int) -> dict | None:
             f"AND item_id IN ({','.join('?' * len(cited)) or 'NULL'})", (snap, *cited))}
     return {
         "id": r[0], "title": r[1], "company": r[2], "location": r[3], "work_mode": r[4],
-        "salary": {"min": r[5], "max": r[6], "period": r[7]} if r[7] else None, "posted_at": r[8],
+        "salary": _salary(r[5], r[6], r[7], fr and fr["reasons"]), "posted_at": r[8],
         "first_seen_at_ms": r[9], "last_seen_at_ms": r[10], "closed_at_ms": r[11], "posting_versions": versions,
         "listing_url": r[13], "apply_url": r[14], "employer": r[17], "source": r[18],
         # Untrusted employer HTML: the window sanitizes it before rendering (ARCHITECTURE 8).

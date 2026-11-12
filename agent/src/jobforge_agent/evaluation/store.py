@@ -318,7 +318,7 @@ def prepare(conn: sqlite3.Connection, analysis_id: int, snapshot_id: int, title:
         # The "I don't have this" lines go with the request (m2-v5), so a new answer is a new request.
         p.msgs, p.labels = match.messages(title, by_model, experience, cfg.structured_output_mode,
                                           snap.completeness.get("lacking") or [])
-        p.fmt = match.response_format(cfg.structured_output_mode)
+        p.fmt = match.response_format(cfg.structured_output_mode, p.labels)
         body = request_body(cfg, p.msgs, p.fmt)
         # A voted answer (vote.py) is several samples of this body: the count is part of what was asked,
         # so a single stored answer is never reused as a vote. One sample hashes the body alone, as before.

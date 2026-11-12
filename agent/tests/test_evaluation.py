@@ -671,6 +671,18 @@ def test_closed_or_rejected_jobs_are_not_evaluated(env):
 def test_schema_lint_no_enum_value_in_two_fields():
     from test_analysis import shared_enum_values
     assert shared_enum_values(match.SCHEMA) == {}
+    assert shared_enum_values(match.schema(["R1", "R2", "R3"])) == {}
+
+
+def test_the_schema_sent_allows_only_the_requests_requirement_labels():
+    # Nash, 2026-11-10: "R22" for R2 and "R1010" for R10 passed `^R[0-9]+$`.
+    fmt = match.response_format("json_schema", {"R1": 4, "R2": 9})
+    req = fmt["json_schema"]["schema"]["properties"]["matches"]["items"]["properties"]["requirement"]
+    assert req == {"type": "string", "enum": ["R1", "R2"]}
+    claims = fmt["json_schema"]["schema"]["properties"]["inferred_claims"]["items"]["properties"]["requirements"]
+    assert claims["items"]["pattern"] == "^R[0-9]+$"  # an enum there too would repeat values across fields (lint)
+    assert "enum" not in match.SCHEMA["properties"]["matches"]["items"]["properties"]["requirement"]
+    assert match.response_format("json_object", {"R1": 4}) == {"type": "json_object"}
 
 
 def test_match_prompt_changes_require_a_version_bump():
@@ -680,9 +692,10 @@ def test_match_prompt_changes_require_a_version_bump():
     from jobforge_agent.evaluation.snapshot import Item
     from jobforge_agent.evaluation.versions import MATCH_PROMPT_VERSION
     from test_verdict import req
-    text, _ = match.user_message("T", [req(1, min_years=2)], [Item(5, "role", "NOC", "verified", {}, 1.5, "2024-01", None)])
-    digest = hashlib.sha256((match.SYSTEM + json.dumps(match.SCHEMA, sort_keys=True) + text).encode()).hexdigest()[:16]
-    assert (MATCH_PROMPT_VERSION, digest) == ("m2-v5", "79ee6bae6c785a9c")
+    text, labels = match.user_message("T", [req(1, min_years=2)], [Item(5, "role", "NOC", "verified", {}, 1.5, "2024-01", None)])
+    digest = hashlib.sha256((match.SYSTEM + json.dumps(match.SCHEMA, sort_keys=True) + json.dumps(match.schema(labels), sort_keys=True)
+                             + text).encode()).hexdigest()[:16]
+    assert (MATCH_PROMPT_VERSION, digest) == ("m2-v6", "e4908621f50ff4f8")
 
 
 def test_parse_rejects_bad_ids_and_kinds():
