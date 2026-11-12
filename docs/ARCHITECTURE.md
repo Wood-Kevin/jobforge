@@ -588,6 +588,9 @@ accept).
 `filter_results.reasons` shape: `{primary, failed: [{rule, category, detail}], work_mode,
 remote_eligibility, salary: {min, max, period, annual_max, text} | null, clearance_mention}`;
 categories `title_family`, `seniority`, `location`, `compensation`, `other`.
+The window's pay (`views._salary`, 0.3.32) is `jobs.salary_*` when the board has a pay field (Lever, Ashby), else
+this `salary` read from the text, the same pay the verdict's pay factor uses; Greenhouse has no field, so its pay is
+only ever in the text. `jobs.salary_*` stay the board's field only, since change detection compares them.
 
 Conventions: `INTEGER PRIMARY KEY`; times as UTC epoch milliseconds
 (`*_ms` INTEGER); JSON as TEXT with `CHECK (json_valid(col))`; enums as TEXT
@@ -1634,6 +1637,13 @@ database (exportable), never in the repo.
   the `^R[0-9]+$` schema with every label wrong. Rejected: a tighter id pattern (`R[0-9]{1,3}`) in the schema,
   which changes every request body (prompt version bump, about 240 calls) for a 1-in-200 output fault; a
   higher `max_tokens`, which only lets a runaway run longer. The E1 worker keeps fail-on-length.
+  The retry did not save Nash (0.3.31 live: 2 of 3 answers "R14", "R22", the job failed again), so E3 `m2-v6`
+  (2026-11-11) sends a schema whose match `requirement` is an enum of the request's own labels (`match.schema`).
+  Measured on Nash: pattern only, corrupt ids in about 1 in 6 to 1 in 2 answers; no constraint, whole requirement
+  lines written as ids; enum, 9 of 9 correct. The 81-job before/after had 0 stray labels in 243 answers. The base
+  `SCHEMA` keeps the pattern: `inferred_claims.requirements` cannot share the enum (schema lint), and json_object or
+  schema-less modes embed it as text. Rejected: `R[0-9]{1,3}`, which Nash's corrupt ids pass. The retry stays for
+  runaway answers.
 - **Implemented in P1.6** (`inference/`): `GET /v1/model-configs`, `POST
   /v1/model-configs/{id}/test` (lists `/v1/models`, runs E1 + E2 on a fixed synthetic snippet;
   passes only if the model is listed, `finish_reason = stop`, output schema-valid and every

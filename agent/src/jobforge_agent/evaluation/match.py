@@ -1,4 +1,4 @@
-"""E3: the model matches posting requirements to profile items (ARCHITECTURE 6.3, 6.4; prompt m2-v5).
+"""E3: the model matches posting requirements to profile items (ARCHITECTURE 6.3, 6.4; prompt m2-v6).
 
 Input: the requirements E2 left for fit (negotiable or preferred, confirmed or conflict, no
 eligibility type: those are matched by code in facts.py) and the snapshot's non-eligibility
@@ -13,6 +13,10 @@ may answer "gap" on a requirement that asks for the same thing in other words an
 Inferred claims are experience the model thinks is likely but no item states. They go to the
 inbox (`inferred_claims`) for Kevin to accept or reject and never cover a requirement (D2).
 No enum value appears in two fields (schema lint, tests/test_evaluation.py).
+
+The schema sent lists the request's own requirement labels as an enum (`schema`, m2-v6, 2026-11-10): ChatGPT
+wrote Nash's labels as "R1444...", "R22", "R1010" under `^R[0-9]+$` in up to half of its answers, and none
+in 9 with the enum. Without any constraint it writes the whole requirement line instead.
 """
 from __future__ import annotations
 
@@ -135,9 +139,18 @@ def messages(title: str, reqs: list[Req], items: list[Item], mode: str,
     return [{"role": "system", "content": system}, {"role": "user", "content": text}], labels
 
 
-def response_format(mode: str) -> dict | None:
+def schema(labels) -> dict:
+    """SCHEMA with `requirement` limited to this request's labels (R1..Rn), so a wrong label cannot be written."""
+    s = json.loads(json.dumps(SCHEMA))
+    req = s["properties"]["matches"]["items"]["properties"]["requirement"]
+    del req["pattern"]
+    req["enum"] = list(labels)
+    return s
+
+
+def response_format(mode: str, labels) -> dict | None:
     if mode == "json_schema":
-        return {"type": "json_schema", "json_schema": {"name": "matches", "strict": True, "schema": SCHEMA}}
+        return {"type": "json_schema", "json_schema": {"name": "matches", "strict": True, "schema": schema(labels)}}
     if mode == "json_object":
         return {"type": "json_object"}
     return None

@@ -112,7 +112,7 @@ def signed_in(folder, transport, **over) -> ChatGPTAuth:
 # ----- client: request shape and recorded streams -----
 
 def test_responses_body_is_strict_schema_store_false_and_streamed():
-    body = request_body(CLOUD, MSGS, match_format("json_schema"))
+    body = request_body(CLOUD, MSGS, match_format("json_schema", {"R1": 1}))
     assert (body["store"], body["stream"], body["max_output_tokens"], body["model"]) == (False, True, 16000, "gpt-5.6-luna")
     assert body["input"] == MSGS and "messages" not in body and "temperature" not in body
     fmt = body["text"]["format"]
@@ -131,7 +131,7 @@ def _chat(tmp_path, *answers, **auth_over):
         t = httpx.MockTransport(cloud)
         client = InferenceClient(t, chatgpt=signed_in(tmp_path / "auth", t, **auth_over))
         try:
-            return await client.chat(CLOUD, MSGS, match_format("json_schema"))
+            return await client.chat(CLOUD, MSGS, match_format("json_schema", {"R1": 1}))
         finally:
             await client.aclose()
             await client.chatgpt.http.aclose()
