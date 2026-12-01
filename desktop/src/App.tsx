@@ -15,7 +15,8 @@ import { api } from "./api";
 import { icons, Logo } from "./icons";
 import { useHasDraft } from "./draft";
 import { byJob } from "./reviewGroups";
-import { useLive } from "./ui";
+import { since, useLive } from "./ui";
+import { earliestDown, showBanner, unreachableModels, whereToLook } from "./modelReach";
 
 type Page = "setup" | "dashboard" | "jobs" | "review" | "profile" | "applications" | "preferences";
 // The menu in two groups (visual foundation 2026-10-24): finding work, then what JobForge knows about you. Status
@@ -72,6 +73,13 @@ export default function App() {
     jobs: recs.data?.jobs.filter((j) => j.recommendation && ["APPLY", "STRETCH"].includes(j.recommendation.recommendation)).length,
     review: questions.data ? byJob(questions.data).jobs.length : undefined,
   };
+  // A model a step depends on unreachable for over an hour shows on every page, not only Status (modelReach.ts):
+  // the 2026-11-24 outage went 7 days unseen because the only warning was on Status, and it checked the wrong model.
+  const analysisQ = useLive(api.analysisStatus, [], ["analysis_done", "analysis_failed"], 60_000);
+  const evaluationQ = useLive(api.evaluationStatus, [], ["evaluation_done", "evaluation_failed"], 60_000);
+  const modelList = useLive(api.modelConfigs, [], ["model_step_changed", "model_config_enabled", "model_config_disabled"], 60_000);
+  const unreachable = unreachableModels(modelList.data ?? [], { ...(analysisQ.data?.inference ?? {}), ...(evaluationQ.data?.inference ?? {}) });
+  const modelBanner = sup?.state === "running" && showBanner(unreachable, Date.now());
   const unsaved = useHasDraft();
   const item = ([p, label]: [Page, string]) => (
     <button key={p} className={page === p && job === null ? "nav active" : "nav"} aria-current={page === p && job === null ? "page" : undefined} onClick={() => go(p)}>
@@ -99,6 +107,12 @@ export default function App() {
       <main>
         {down && <p className="banner">{supervisorText(sup!)}</p>}
         {startError && <p className="banner">{startError}</p>}
+        {modelBanner && (
+          <p className="banner" role="status">
+            JobForge can't reach the AI model (for {since(earliestDown(unreachable)).replace(" ago", "")}), so new jobs aren't being read
+            or matched. {whereToLook(unreachable)}{" "}
+            <a href="#" onClick={(e) => { e.preventDefault(); go("dashboard"); }}>See Status</a>
+          </p>)}
         {/* Only the restore screen while stopped this way: every page would just show "not reachable" (P1.9 drill). */}
         {sup?.state === "stopped_db_newer" ? <Restore />
           : <>

@@ -240,6 +240,30 @@ def test_stopped_server_defers_without_spending_attempts_and_resumes(env, caplog
     assert text.index("inference_unavailable") < text.rindex("inference_available")
 
 
+def test_down_since_is_kept_through_failed_probes_and_cleared_when_back(env):
+    """The window's "can't reach the AI model" warning reads down_since_ms from the gate snapshot (modelReach.ts).
+    It must stay at the FIRST failure while later probes fail (else the warning's age resets every backoff and
+    the one-hour banner never shows: the 2026-11-24 outage went 7 days unseen), and clear once the model answers."""
+    db, ids, make = env
+    queue(db, ids)
+    clock = Clock()
+    server = FakeServer(("connect", None), ("ok", GOOD))
+    w = make(server, clock)
+    mid = str(ids["model"])
+    assert w.gate.snapshot().get(mid, {}).get("down_since_ms") is None
+    first = clock.t
+    assert asyncio.run(w.run_once()) == "deferred"
+    assert w.gate.snapshot()[mid]["down_since_ms"] == first
+    server.down = True
+    clock.t += 61_000
+    assert asyncio.run(w.run_once()) is None  # a later probe fails too
+    assert w.gate.snapshot()[mid]["down_since_ms"] == first
+    server.down = False
+    clock.t += 121_000
+    assert asyncio.run(w.run_once()) == "done"
+    assert w.gate.snapshot()[mid]["up"] is True and w.gate.snapshot()[mid]["down_since_ms"] is None
+
+
 def test_timeouts_spend_attempts_then_fail(env):
     db, ids, make = env
     aid = queue(db, ids)
