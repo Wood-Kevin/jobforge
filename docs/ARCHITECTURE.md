@@ -1802,6 +1802,13 @@ above, this list is the current design:
   when it is created. After a restart every config counts as available until a probe or a call says otherwise.
   Rejected: a settings row the gate writes (the evaluation connection may not write settings, and a stale "out"
   after a restart would hold work on the fallback for no reason).
+- **Can't reach the model (2026-12-01).** The gate also keeps `down_since_ms` per config: set on the first failed
+  probe or call, kept through later failures, cleared when the config answers; in memory like `OUT`, so after a
+  restart it counts from the first failure of the new run. The window (`desktop/src/modelReach.ts`) warns about every
+  enabled local config a step uses whose gate says down: on Status at once, and as a banner on every page after an
+  hour. Every config in use, not only the fallback: checking the fallback alone missed a 7-day outage of the reading
+  config, because the fallback was never probed while no job got past reading. ChatGPT configs are left out (their
+  steps run on the fallback; Status explains that separately).
 - **Fallback, matching.** `evaluation/store.sync` queues on the step's active config. While the own (cloud) config
   is out, its pending rows are superseded and jobs are queued on the fallback; a job that already has a done
   evaluation on the own config is not queued (it keeps the cloud's verdict through the outage), and the job

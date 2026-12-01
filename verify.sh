@@ -372,6 +372,9 @@ for u in remote:
   if [[ -n "$PORT" ]]; then
     probe "Each config with its steps and the gate's view (out = falling back)" api /v1/model-configs
     probe "Model calls and tokens per day, config and step, 7 days" api /v1/model-usage
+    # The window warns from this (desktop/src/modelReach.ts): any enabled local config a step uses with up=false is
+    # listed on Status at once, and banners every page once now - down_since_ms passes one hour.
+    probe "Health gate per config (up, reason, down_since_ms; the window's can't-reach-the-model warning reads this)"       bash -c "for r in analysis evaluation; do echo \"\$r:\"; curl -sS --max-time 10 -H 'Authorization: Bearer $TOKEN' http://127.0.0.1:$PORT/v1/\$r/status | '$PY' -c 'import json,sys,time; g=json.load(sys.stdin)[\"inference\"]; now=int(time.time()*1000); [print(\"  config\", k, \"up\", v[\"up\"], \"reason\", v[\"reason\"], \"down_since_ms\", v.get(\"down_since_ms\"), \"down_for_min\", None if v.get(\"down_since_ms\") is None else (now - v[\"down_since_ms\"]) // 60000) for k, v in sorted(g.items())]'; done"
   fi
   probe "auth folder ACL (expect one entry: this user)" icacls "$DATA/auth"
   probe "Token prefixes in the database, backups, logs and run folders (expect none)" \

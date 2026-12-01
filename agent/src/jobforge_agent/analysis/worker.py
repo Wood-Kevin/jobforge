@@ -49,6 +49,10 @@ class GateState:
     backoff_s: float = DOWN_BACKOFF_S[0]
     capped: bool = False
     cap_backoff_s: float = CAPPED_BACKOFF_S[0]  # doubles per cap in a row; reset by a call that works (call_ok)
+    # When this agent run first found the config down (kept through later failed probes, cleared when it answers).
+    # The window warns from it once a config a step uses has been down a while (desktop/src/modelReach.ts). In
+    # memory like the rest of the gate, so after a restart it counts from the first failed probe of the new run.
+    down_since_ms: int | None = None
 
 
 class HealthGate:
@@ -82,7 +86,7 @@ class HealthGate:
             self.log.info("inference_available", model_config_id=cfg.id, models_listed=len(models))
         if steps.OUT.pop(cfg.id, None) is not None and cfg.provider_kind != "openai_compatible":
             self.log.info("model_cloud_back", model_config_id=cfg.id)
-        st.up, st.reason, st.backoff_s, st.capped = True, None, DOWN_BACKOFF_S[0], False
+        st.up, st.reason, st.backoff_s, st.capped, st.down_since_ms = True, None, DOWN_BACKOFF_S[0], False, None
         st.next_check_ms = self.now_ms() + int(UP_RECHECK_S * 1000)
         return True
 
@@ -101,6 +105,8 @@ class HealthGate:
             self.log.warning("model_fallback", model_config_id=cfg.id, reason="capped" if capped else reason[:200])
         # A plan the account may not use here is waited out like a cap, but the window names it (client.NOT_ELIGIBLE).
         steps.OUT[cfg.id] = (NOT_ELIGIBLE if reason.startswith(NOT_ELIGIBLE) else "capped") if capped else reason[:200]
+        if st.up is not False:
+            st.down_since_ms = self.now_ms()
         st.up, st.reason, st.capped = False, reason, capped
         st.next_check_ms = self.now_ms() + int(st.backoff_s * 1000)
 
@@ -133,7 +139,8 @@ class HealthGate:
         return min(downs) if downs else None
 
     def snapshot(self) -> dict:
-        return {str(k): {"up": v.up, "reason": v.reason, "next_check_ms": v.next_check_ms, "capped": v.capped}
+        return {str(k): {"up": v.up, "reason": v.reason, "next_check_ms": v.next_check_ms, "capped": v.capped,
+                         "down_since_ms": v.down_since_ms}
                 for k, v in self.states.items()}
 
 

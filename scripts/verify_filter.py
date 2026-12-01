@@ -122,6 +122,11 @@ RENAME = {"REMOTE_EXCLUDES_FL": "REMOTE_EXCLUDES_HOME"}
 agree_verdict = agree_rule = 0
 disagree = []
 today = date.today()
+# Only open jobs whose text is kept can be re-run through the scanner (the query above). Iterating every row of
+# `rows` raised KeyError on the first rejected job, whose text 0010 no longer keeps.
+compared = [r for r in rows if r[0] in full]
+print(f"  open jobs without kept text, not compared (0010: text is kept only for a pass or an override): {len(rows) - len(compared)}")
+rows = compared
 for r in rows:
     j = full[r[0]]
     sal = Salary(j[5], j[6], j[7], "structured") if j[7] and (j[5] is not None or j[6] is not None) else None

@@ -3,7 +3,8 @@
 // events and every 15 s (ages change without events).
 import { type Supervisor } from "../agent";
 import { api } from "../api";
-import { Badge, Card, ErrorBox, PageHeader, age, useAction, useLive } from "../ui";
+import { Badge, Card, ErrorBox, PageHeader, age, since, useAction, useLive } from "../ui";
+import { earliestDown, unreachableModels, whereToLook } from "../modelReach";
 import { byJob } from "../reviewGroups";
 import { useAccuracyTools } from "../viewPrefs";
 
@@ -32,11 +33,11 @@ export default function Dashboard({ sup, onSetup }: { sup: Supervisor | null; on
   const watched = enabled.length + (b?.enabled ?? 0);
   const counts: Record<string, number> = {};
   for (const j of recs.data?.jobs ?? []) counts[j.recommendation!.recommendation] = (counts[j.recommendation!.recommendation] ?? 0) + 1;
-  // The local model (this PC or another computer, SPEC D19) is the fallback step's config; ChatGPT configs in use are
-  // reported separately (SPEC D18).
-  const local = models.data?.find((c) => c.steps.includes("fallback"));
+  // Every local model a step uses (this PC or another computer, SPEC D19), not only the fallback (modelReach.ts:
+  // checking the fallback alone missed the 2026-11-24 outage). ChatGPT configs in use are reported separately (D18).
   const gates = { ...(analysis.data?.inference ?? {}), ...(evaluation.data?.inference ?? {}) };
-  const gate = local ? gates[String(local.id)] : Object.values(gates)[0];
+  const unreachable = unreachableModels(models.data ?? [], gates);
+  const firstDown = earliestDown(unreachable);
   const cloudOut = models.data?.find((c) => c.provider_kind === "chatgpt" && c.out && c.steps.length > 0);
   const waitingAi = (analysis.data?.counts.pending ?? 0) + (evaluation.data?.counts.pending ?? 0);
   const lastCheck = Math.min(...enabled.map((e) => e.last_success_age_s ?? Infinity), b?.last_success_age_s ?? Infinity);
@@ -50,9 +51,8 @@ export default function Dashboard({ sup, onSetup }: { sup: Supervisor | null; on
   for (const e of failed) problems.push(`A status check failed: ${e}`);
   if (sup && sup.state !== "running") problems.push("JobForge's background service is not running.");
   if (h?.discovery_paused) problems.push("Checking for new jobs is paused.");
-  if (gate && gate.up === false) problems.push(local?.provider_label === "Another computer"
-    ? `The AI model isn't reachable (the other computer is asleep, off Tailscale, or its model server stopped). ${waitingAi} postings are waiting; they'll be read automatically when it's back.`
-    : `The AI model isn't reachable (LM Studio closed or its server stopped). ${waitingAi} postings are waiting; they'll be read automatically when it's back.`);
+  if (unreachable.length) problems.push(`JobForge can't reach the AI model${firstDown ? ` (for ${since(firstDown).replace(" ago", "")})` : ""}. ${whereToLook(unreachable)} `
+    + `${waitingAi} postings are waiting; they'll be read automatically when it's back.`);
   if (cloudOut) problems.push(cloudOut.out === "capped"
     ? "Your ChatGPT plan is at its usage limit. JobForge is using your local model meanwhile and checks those jobs again with ChatGPT afterwards."
     : cloudOut.out === "not_eligible"
